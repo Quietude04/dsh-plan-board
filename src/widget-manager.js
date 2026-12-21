@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { fail } from './store.js';
 import { appDirectory, defaultDataRoot } from './paths.js';
 
-const PLUGIN_VERSION = '0.3.0';
+const PLUGIN_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const WIDGET_SOURCE = fileURLToPath(new URL('../widget/', import.meta.url));
 const STORE_SOURCE = fileURLToPath(new URL('./store.js', import.meta.url));
 const VIEW_SOURCE = fileURLToPath(new URL('./view.js', import.meta.url));

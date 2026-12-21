@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, nativeTheme, screen } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, nativeTheme, screen, shell } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -64,7 +64,7 @@ if (!gotLock) {
   let storePromise = null;
 
   function defaults() {
-    return { pinned: true, theme: 'system', accent: '', width: 392, height: 620, x: null, y: null };
+    return { pinned: true, theme: 'system', accent: '', width: 392, height: 620, x: null, y: null, defaultHorizon: 'short', promptOnAllSteps: true };
   }
 
   function loadSettings() {
@@ -78,6 +78,8 @@ if (!gotLock) {
       if (Number.isFinite(raw.height)) base.height = Math.min(1000, Math.max(360, Math.round(raw.height)));
       if (Number.isFinite(raw.x)) base.x = Math.round(raw.x);
       if (Number.isFinite(raw.y)) base.y = Math.round(raw.y);
+      if (raw.defaultHorizon === 'short' || raw.defaultHorizon === 'long') base.defaultHorizon = raw.defaultHorizon;
+      if (typeof raw.promptOnAllSteps === 'boolean') base.promptOnAllSteps = raw.promptOnAllSteps;
     } catch { /* first run */ }
     return base;
   }
@@ -206,7 +208,7 @@ if (!gotLock) {
 
   function sendWindowState() {
     if (!win || win.isDestroyed()) return;
-    win.webContents.send('window:changed', { pinned: settings.pinned, theme: settings.theme, accent: settings.accent || '' });
+    win.webContents.send('window:changed', settingsSnapshot());
   }
 
   function planStore() {
@@ -233,7 +235,14 @@ if (!gotLock) {
   }
 
   function settingsSnapshot() {
-    return { pinned: settings.pinned, theme: settings.theme, accent: settings.accent || '' };
+    return {
+      pinned: settings.pinned,
+      theme: settings.theme,
+      accent: settings.accent || '',
+      defaultHorizon: settings.defaultHorizon,
+      promptOnAllSteps: settings.promptOnAllSteps !== false,
+      version: app.getVersion(),
+    };
   }
 
   function createWindow() {
@@ -393,6 +402,26 @@ if (!gotLock) {
     persistSettings();
     sendWindowState();
     return settingsSnapshot();
+  });
+  ipcMain.handle('window:preferences', (_event, patch) => {
+    if (patch && (patch.defaultHorizon === 'short' || patch.defaultHorizon === 'long')) {
+      settings.defaultHorizon = patch.defaultHorizon;
+    }
+    if (patch && typeof patch.promptOnAllSteps === 'boolean') {
+      settings.promptOnAllSteps = patch.promptOnAllSteps;
+    }
+    persistSettings();
+    sendWindowState();
+    return settingsSnapshot();
+  });
+  ipcMain.handle('window:open-data-folder', async () => {
+    ensureDir();
+    try {
+      const error = await shell.openPath(DATA_ROOT);
+      return { ok: !error, error: error || '' };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : '无法打开数据文件夹。' };
+    }
   });
   ipcMain.handle('window:pin', () => {
     settings.pinned = !settings.pinned;

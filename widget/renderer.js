@@ -15,7 +15,8 @@
   const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
   const NOTE_LABELS = { advice: '建议', note: '备注', decision: '已确认' };
   const NOTE_KIND_OPTIONS = [['advice', '建议'], ['note', '备注'], ['decision', '已确认的决定']];
-  const RETENTION_OPTIONS = [['30', '30 天'], ['90', '90 天'], ['180', '180 天'], ['365', '365 天'], ['0', '永不自动清理']];
+  const RETENTION_OPTIONS = [['7', '7 天'], ['15', '15 天'], ['30', '30 天'], ['60', '60 天'], ['90', '90 天'], ['180', '180 天'], ['365', '365 天'], ['0', '永不自动清理']];
+  const DEFAULT_RETENTION_DAYS = 90;
 
   function isAchievement(goal) { return goal && goal.status === 'done' && goal.favorite === true; }
   function completedMs(goal) { return Date.parse(goal.completedAt || goal.updatedAt || goal.createdAt || '') || 0; }
@@ -43,6 +44,9 @@
     pinned: true,
     theme: 'system',
     accent: '',
+    defaultHorizon: 'short',
+    promptOnAllSteps: true,
+    version: '',
     ui: loadUi(),
     modal: null,
     toast: null,
@@ -216,8 +220,9 @@
     const bar = el('div', 'board-toolbar');
     const add = button('tool-btn tool-primary', '＋ 新建目标'); add.dataset.action = 'new-goal'; add.title = '新建一个目标';
     const look = button('tool-btn', '外观'); look.dataset.action = 'appearance'; look.title = '主题与系统颜色';
+    const prefs = button('tool-btn', '设置'); prefs.dataset.action = 'settings'; prefs.title = '规划台设置';
     const undo = button('tool-btn', state.undoCount ? `撤销 (${state.undoCount})` : '撤销'); undo.dataset.action = 'undo'; undo.disabled = !state.undoCount; undo.title = state.undoCount ? '撤销最近一次修改' : '还没有可撤销的修改';
-    append(bar, add, look, undo);
+    append(bar, add, look, prefs, undo);
     return bar;
   }
   function buildSummary(visibleGoals) {
@@ -424,6 +429,7 @@
   }
   function askCompletionIfNeeded(goalId, becameDone = true) {
     if (!becameDone) return;
+    if (state.promptOnAllSteps === false) return;
     const goal = (state.plan?.goals || []).find(item => item.id === goalId);
     if (!goal || goal.status !== 'active' || !allStepsDone(goal)) return;
     if ((goal.completionPromptDismissedFor || '') === stepsSignature(goal)) return;
@@ -457,7 +463,7 @@
     const plan = state.plan;
     const goals = plan && Array.isArray(plan.goals) ? plan.goals : [];
     if (modal.type === 'appearance') {
-      append(sheet, modalHeader('外观', '主题、系统强调色和已完成保留只保存在这台电脑，立即生效。'));
+      append(sheet, modalHeader('外观', '主题和系统强调色只保存在这台电脑，立即生效。'));
       const body = el('div', 'modal-body');
       const themeRow = el('div', 'appearance-row'); append(themeRow, el('div', 'field-label', '主题'));
       const seg = el('div', 'segmented');
@@ -470,14 +476,65 @@
       const custom = el('label', 'custom-color'); append(custom, el('span', 'field-label', '自定义颜色'));
       const color = el('input'); color.type = 'color'; color.id = 'customAccent'; color.value = state.accent || '#2e6e53'; color.setAttribute('aria-label', '自定义系统强调色'); append(custom, color);
       const reset = button('text-btn', '恢复默认'); reset.dataset.action = 'appearance-accent'; reset.dataset.value = '';
-      append(accentRow, custom, reset, el('p', 'field-hint', '会改变按钮、进度条、重点卡片与选中状态的颜色。')); append(body, accentRow);
-      const retentionRow = el('div', 'appearance-row'); append(retentionRow, el('div', 'field-label', '已完成保留'));
-      const retentionValue = state.plan?.settings?.completedRetentionDays;
-      const retention = selectControl('retentionDays', RETENTION_OPTIONS, retentionValue === 0 ? '0' : String(retentionValue || 90));
-      retention.id = 'retentionDays';
-      append(retentionRow, retention, el('p', 'field-hint', '超过保留期的普通已完成条目会自动清理；收藏为成就的条目永远不会被清理。')); append(body, retentionRow);
+      append(accentRow, custom, reset, el('p', 'field-hint', '会改变左上角图标、按钮、进度条、重点卡片与选中状态的颜色。')); append(body, accentRow);
       append(sheet, body);
       const preview = el('div', 'appearance-preview'); append(preview, el('div', 'preview-hero', '现在该做'), el('div', 'preview-bar'), el('p', 'field-hint', '小提示：取消置顶后，挂件会像普通窗口一样被其他窗口盖住。')); append(sheet, preview);
+      return;
+    }
+    if (modal.type === 'settings') {
+      append(sheet, modalHeader('设置', '规划台的基本设置只保存在这台电脑，立即生效。'));
+      const body = el('div', 'modal-body');
+
+      const retentionValue = state.plan?.settings?.completedRetentionDays;
+      const knownRetention = RETENTION_OPTIONS.some(([value]) => Number(value) === retentionValue);
+      const customRetention = Boolean(modal.customRetention) || !knownRetention;
+      const retentionSection = el('section', 'settings-section');
+      append(retentionSection, el('h3', 'settings-section-title', '已完成保留'));
+      const retention = selectControl('retentionDays', [...RETENTION_OPTIONS, ['custom', '自定义天数…']], customRetention ? 'custom' : String(retentionValue ?? DEFAULT_RETENTION_DAYS));
+      retention.id = 'retentionDays';
+      append(retentionSection, retention);
+      if (customRetention) {
+        const customForm = el('form', 'settings-inline'); customForm.id = 'retentionCustomForm';
+        const customInput = el('input', 'input'); customInput.type = 'number'; customInput.id = 'customRetentionDays'; customInput.name = 'days';
+        customInput.min = '7'; customInput.max = '3650'; customInput.step = '1'; customInput.inputMode = 'numeric'; customInput.placeholder = '7–3650';
+        customInput.value = String(modal.customRetentionValue || (!knownRetention && Number.isFinite(retentionValue) ? retentionValue : ''));
+        customInput.setAttribute('aria-label', '自定义保留天数');
+        const applyCustom = el('button', 'btn btn-primary btn-small', '应用'); applyCustom.type = 'submit';
+        append(customForm, customInput, el('span', 'field-hint', '天'), applyCustom);
+        append(retentionSection, customForm);
+      }
+      append(retentionSection, el('p', 'field-hint', '超过保留期的普通已完成条目会自动清理；收藏为成就的条目永远保留。可选 7–3650 天，0 表示永不自动清理。'));
+      append(body, retentionSection);
+
+      const horizonSection = el('section', 'settings-section');
+      append(horizonSection, el('h3', 'settings-section-title', '新目标默认分类'));
+      const horizonSeg = el('div', 'segmented');
+      for (const [value, label] of [['short', '短期'], ['long', '长期']]) {
+        const b = button(`segment${state.defaultHorizon === value ? ' is-active' : ''}`, label);
+        b.dataset.action = 'settings-default-horizon'; b.dataset.value = value;
+        b.setAttribute('aria-pressed', String(state.defaultHorizon === value));
+        append(horizonSeg, b);
+      }
+      append(horizonSection, horizonSeg, el('p', 'field-hint', '新建目标时会默认选中这个分类，创建时仍可随时修改。'));
+      append(body, horizonSection);
+
+      const promptSection = el('section', 'settings-section');
+      append(promptSection, el('h3', 'settings-section-title', '完成确认'));
+      const promptLabel = el('label', 'settings-check');
+      const promptInput = el('input'); promptInput.type = 'checkbox'; promptInput.id = 'promptOnAllSteps'; promptInput.checked = state.promptOnAllSteps !== false;
+      append(promptLabel, promptInput, el('span', '', '全部步骤勾选完成后，询问我是否完成目标'));
+      append(promptSection, promptLabel, el('p', 'field-hint', '选择「还没」后，只要步骤没有增减就不会重复询问；手动「标记完成」始终可用。'));
+      append(body, promptSection);
+
+      const dataSection = el('section', 'settings-section');
+      append(dataSection, el('h3', 'settings-section-title', '数据与关于'));
+      const about = el('div', 'settings-about');
+      const openFolder = button('btn btn-ghost btn-small', '打开数据文件夹'); openFolder.dataset.action = 'open-data-folder'; openFolder.title = '在资源管理器中查看本地规划数据与备份';
+      append(about, openFolder, el('span', 'settings-version', `规划台 v${state.version || '—'} · 本地保存`));
+      append(dataSection, about, el('p', 'field-hint', '规划、设置和备份都保存在这台电脑上；关闭 DSH 后挂件仍可独立使用。'));
+      append(body, dataSection);
+
+      append(sheet, body);
       return;
     }
     if (modal.type === 'completion') {
@@ -500,7 +557,17 @@
       append(sheet, modalHeader(goal.title, `${horizonLabel(goal.horizon)} · ${isAchievement(goal) ? '成就' : statusLabel(goal.status)} · 已完成 ${doneSteps}/${goal.steps.length} 步`));
       const body = el('div', 'modal-body detail-body');
       if (goal.why) append(body, el('p', 'detail-why', goal.why));
-      if (goal.targetDate) append(body, el('p', 'detail-meta', `目标日期：${goal.targetDate}`));
+      const dateEditor = el('form', 'date-editor'); dateEditor.id = 'targetDateForm'; dateEditor.dataset.goal = goal.id;
+      const dateHead = el('div', 'settings-row-between');
+      const dateLabel = el('label', 'field-label', '目标日期'); dateLabel.htmlFor = 'detailTargetDate';
+      append(dateHead, dateLabel, el('span', 'field-hint', goal.targetDate ? '改完点保存' : '还没有设置日期'));
+      const dateRow = el('div', 'date-editor-row');
+      const dateInput = el('input', 'input'); dateInput.type = 'date'; dateInput.id = 'detailTargetDate'; dateInput.name = 'targetDate'; dateInput.value = goal.targetDate || '';
+      const saveDate = el('button', 'btn btn-primary btn-small', '保存日期'); saveDate.type = 'submit';
+      const clearDate = button('btn btn-ghost btn-small', '清除日期'); clearDate.dataset.action = 'detail-date-clear'; clearDate.dataset.goal = goal.id; clearDate.disabled = !goal.targetDate;
+      append(dateRow, dateInput, saveDate, clearDate);
+      append(dateEditor, dateHead, dateRow);
+      append(body, dateEditor);
       if (goal.completedAt) append(body, el('p', 'detail-meta', `完成时间：${formatTime(goal.completedAt)}`));
       if (goal.steps.length) {
         const steps = el('ol', 'detail-steps');
@@ -569,7 +636,7 @@
       const title = el('input', 'input'); title.name = 'title'; title.required = true; title.maxLength = 120; title.value = goal ? goal.title : ''; title.placeholder = '例如：把个人网站重新整理一遍';
       append(form, field('标题', title));
       const row = el('div', 'field-row');
-      const horizon = selectControl('horizon', [['short', '短期'], ['long', '长期']], goal ? goal.horizon : 'short');
+      const horizon = selectControl('horizon', [['short', '短期'], ['long', '长期']], goal ? goal.horizon : (state.defaultHorizon === 'long' ? 'long' : 'short'));
       const status = selectControl('status', [['active', '进行中'], ['paused', '已暂停'], ['done', '已完成'], ['dropped', '已放弃']], goal ? goal.status : 'active');
       append(row, field('分类', horizon), field('状态', status)); append(form, row);
       const date = el('input', 'input'); date.type = 'date'; date.name = 'targetDate'; date.value = goal && goal.targetDate ? goal.targetDate : ''; append(form, field('目标日期（可留空）', date));
@@ -631,6 +698,28 @@
     try { const result = await bridge.window.appearance(patch); state.theme = result.theme || state.theme; state.accent = result.accent || ''; applyAccentPalette(); renderChrome(); if (state.modal?.type === 'appearance') renderModal(); }
     catch (error) { showToast(error?.message || '外观保存失败', true); }
   }
+  function syncWindowPreferences(payload) {
+    if (!payload) return;
+    state.pinned = Boolean(payload.pinned);
+    state.theme = payload.theme || 'system';
+    state.accent = payload.accent || '';
+    state.defaultHorizon = payload.defaultHorizon === 'long' ? 'long' : 'short';
+    state.promptOnAllSteps = payload.promptOnAllSteps !== false;
+    if (payload.version) state.version = String(payload.version);
+  }
+  async function applyPreferences(patch) {
+    const result = await bridge.window.preferences(patch);
+    syncWindowPreferences(result);
+    applyAccentPalette();
+    renderChrome();
+    return result;
+  }
+  async function saveRetention(days) {
+    if (!Number.isInteger(days) || !(days === 0 || (days >= 7 && days <= 3650))) throw new Error('请输入 0（永不清理）或 7–3650 的整数天数。');
+    await runAction('settings.update', { retentionDays: days });
+    if (state.modal?.type === 'settings') { state.modal.customRetention = false; state.modal.customRetentionValue = ''; renderModal(); }
+    showToast(days === 0 ? '已设为永不自动清理，收藏的成就始终保留' : `普通已完成条目将保留 ${days} 天`);
+  }
 
   nodes.content.addEventListener('click', async (event) => {
     const btn = event.target.closest('button[data-action]'); if (!btn) return;
@@ -641,6 +730,7 @@
     if (action === 'steps-toggle') { const id = btn.dataset.goal; state.ui.steps[id] = !state.ui.steps[id]; persistUi(); renderContent(); return; }
     if (action === 'new-goal') { state.modal = { type: 'goal', goalId: null }; renderModal(); return; }
     if (action === 'appearance') { state.modal = { type: 'appearance' }; renderModal(); return; }
+    if (action === 'settings') { state.modal = { type: 'settings' }; renderModal(); return; }
     if (action === 'undo') { try { await runUndo(); } catch (error) { showToast(error.message, true); } return; }
     if (action === 'focus-auto') { try { await runAction('focus.set', { goalId: null, stepId: null, note: '' }); showToast('已恢复自动推荐下一步'); } catch (error) { showToast(error.message, true); } return; }
     const goal = (state.plan?.goals || []).find(g => g.id === btn.dataset.goal); if (!goal) return;
@@ -688,6 +778,23 @@
     if (targetAction === 'modal-close' || targetAction === 'modal-backdrop') { state.modal = null; renderModal(); return; }
     if (targetAction === 'appearance-theme') { await applyAppearance({ theme: btn.dataset.value }); return; }
     if (targetAction === 'appearance-accent') { await applyAppearance({ accent: btn.dataset.value }); return; }
+    if (targetAction === 'settings-default-horizon') {
+      const horizon = btn.dataset.value === 'long' ? 'long' : 'short';
+      try {
+        await applyPreferences({ defaultHorizon: horizon });
+        if (state.modal?.type === 'settings') renderModal();
+        showToast(`新目标默认分类已设为${horizonLabel(horizon)}`);
+      } catch (error) { showToast(error?.message || '设置保存失败', true); }
+      return;
+    }
+    if (targetAction === 'open-data-folder') {
+      try {
+        const result = await bridge.window.openDataFolder();
+        if (result && result.ok === false) throw new Error(result.error || '无法打开数据文件夹');
+        showToast('已打开数据文件夹');
+      } catch (error) { showToast(error?.message || '无法打开数据文件夹', true); }
+      return;
+    }
     if (targetAction === 'completion-confirm' || targetAction === 'completion-not-yet') {
       const goal = (state.plan?.goals || []).find(item => item.id === btn.dataset.goal);
       if (!goal) { state.modal = null; renderModal(); return; }
@@ -700,6 +807,15 @@
           state.modal = null; renderModal(); showToast('好的，之后可以手动标记完成');
         }
       } catch (error) { state.modal = null; renderModal(); showToast(error?.message || '保存失败，请重试', true); }
+      return;
+    }
+    if (targetAction === 'detail-date-clear') {
+      const goal = (state.plan?.goals || []).find(g => g.id === btn.dataset.goal); if (!goal) return;
+      try {
+        await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, targetDate: null });
+        state.modal = { type: 'detail', goalId: goal.id, editingNoteId: null };
+        renderModal(); showToast('已清除目标日期');
+      } catch (error) { showToast(error?.message || '日期保存失败', true); }
       return;
     }
     if (targetAction === 'detail-edit-goal') { state.modal = { type: 'goal', goalId: btn.dataset.goal }; renderModal(); return; }
@@ -731,14 +847,25 @@
   nodes.modalRoot.addEventListener('change', async (event) => {
     if (event.target.id === 'customAccent') await applyAppearance({ accent: event.target.value });
     if (event.target.id === 'retentionDays') {
-      const days = Number(event.target.value);
+      const value = event.target.value;
+      if (value === 'custom') { state.modal.customRetention = true; state.modal.customRetentionValue = ''; renderModal(); return; }
       try {
-        await runAction('settings.update', { retentionDays: days });
-        showToast(days === 0 ? '已设为永不自动清理，收藏的成就始终保留' : `普通已完成条目将保留 ${days} 天`);
-        if (state.modal?.type === 'appearance') renderModal();
+        await saveRetention(Number(value));
       } catch (error) {
         showToast(error?.message || '保留期限保存失败', true);
-        if (state.modal?.type === 'appearance') renderModal();
+        if (state.modal?.type === 'settings') renderModal();
+      }
+      return;
+    }
+    if (event.target.id === 'promptOnAllSteps') {
+      const enabled = event.target.checked;
+      try {
+        await applyPreferences({ promptOnAllSteps: enabled });
+        if (state.modal?.type === 'settings') renderModal();
+        showToast(enabled ? '已开启：全部步骤勾完后会询问是否完成' : '已关闭自动询问，仍可手动标记完成');
+      } catch (error) {
+        showToast(error?.message || '设置保存失败', true);
+        if (state.modal?.type === 'settings') renderModal();
       }
     }
   });
@@ -747,6 +874,21 @@
     try {
       if (form.id === 'goalForm') await saveGoalForm(form);
       else if (form.id === 'stepForm') await saveStepForm(form);
+      else if (form.id === 'targetDateForm') {
+        const goal = (state.plan?.goals || []).find(g => g.id === form.dataset.goal); if (!goal) throw new Error('目标已经不存在。');
+        const value = String(new FormData(form).get('targetDate') || '').trim() || null;
+        if (value === (goal.targetDate || null)) { showToast(value ? '目标日期没有变化' : '还没有设置目标日期'); return; }
+        await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, targetDate: value });
+        if (state.modal?.type === 'detail' && state.modal.goalId === goal.id) { state.modal.editingNoteId = null; renderModal(); }
+        showToast(value ? `目标日期已改为 ${value}` : '已清除目标日期');
+      }
+      else if (form.id === 'retentionCustomForm') {
+        const raw = String(new FormData(form).get('days') || '').trim();
+        const days = Number(raw);
+        if (!raw || !Number.isInteger(days) || !(days === 0 || (days >= 7 && days <= 3650))) throw new Error('请输入 0（永不清理）或 7–3650 的整数天数。');
+        if (state.modal?.type === 'settings') state.modal.customRetentionValue = raw;
+        await saveRetention(days);
+      }
       else if (form.id === 'noteAddForm' || form.id === 'noteEditForm') {
         const data = new FormData(form); const kind = String(data.get('kind') || 'note'); const text = String(data.get('text') || '').trim(); if (!text) throw new Error('请填写建议或备注内容。');
         const goal = (state.plan?.goals || []).find(g => g.id === form.dataset.goal); if (!goal) throw new Error('目标已经不存在。');
@@ -770,8 +912,8 @@
 
   if (!bridge) { state.error = '挂件桥接不可用，请重新打开规划台。'; renderChrome(); renderContent(); return; }
   bridge.onPlan(applyPlan);
-  bridge.window.onChanged(payload => { if (!payload) return; state.pinned = Boolean(payload.pinned); state.theme = payload.theme || 'system'; state.accent = payload.accent || ''; applyAccentPalette(); renderChrome(); });
+  bridge.window.onChanged(payload => { if (!payload) return; syncWindowPreferences(payload); applyAccentPalette(); renderChrome(); });
   Promise.all([bridge.readPlan(), bridge.window.state()]).then(([payload, win]) => {
-    state.pinned = Boolean(win.pinned); state.theme = win.theme || 'system'; state.accent = win.accent || ''; applyAccentPalette(); applyPlan(payload);
+    syncWindowPreferences(win); applyAccentPalette(); applyPlan(payload);
   }).catch(error => { state.error = `读取规划数据失败：${error && error.message ? error.message : '未知错误'}`; renderChrome(); renderContent(); });
 })();

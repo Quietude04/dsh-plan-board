@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('planBoard', {
     pin: () => ipcRenderer.invoke('window:pin'),
     cycleTheme: () => ipcRenderer.invoke('window:cycle-theme'),
     appearance: patch => ipcRenderer.invoke('window:appearance', patch),
+    preferences: patch => ipcRenderer.invoke('window:preferences', patch),
+    openDataFolder: () => ipcRenderer.invoke('window:open-data-folder'),
     minimize: () => ipcRenderer.invoke('window:minimize'),
     close: () => ipcRenderer.invoke('window:close'),
     onChanged: callback => {

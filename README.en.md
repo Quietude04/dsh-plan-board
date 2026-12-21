@@ -18,13 +18,14 @@ Turn the goals, plans, finished work, and next steps you discuss with DeepSeek H
 - **Practical advice and a workable plan — proactively**: the assistant first reasons independently about priorities, ordering, risks, and trade-offs, then offers 1–3 concrete suggestions and a discussable staged route. Cross-conversation memory is optional supporting context, not a prerequisite. Advice (`advice`), ordinary notes (`note`), and confirmed decisions (`decision`) are kept separately. Open a goal card to read, edit, or delete them.
 - **Edit directly in the widget**: add or edit goals, switch between short-term and long-term, add/edit/delete steps, mark steps done, set the focus, and undo the last change. Changes are written back to the same data immediately, so the DSH page and the standalone app always agree.
 - **Every section collapses and shows 3 cards at a time**: Short-term, Long-term, Completed, Dropped, and Achievements each fold as a section. Each group shows up to 3 cards by default, with "Show N more" for the rest.
-- **Automatic cleanup of old completions, with achievements that stay**: ordinary completed goals are kept for 90 days by default, configurable in Appearance or the DSH page to 30 / 90 / 180 / 365 days, or never. Before a cleanup the app writes `plan.cleanup-backup.json` and keeps an undo entry. Goals favourited as achievements are never auto-cleaned, appear under their own Achievements section, and can be returned to ordinary completed goals at any time.
+- **Automatic cleanup of old completions, with achievements that stay**: ordinary completed goals are kept for 90 days by default, configurable in Settings or the DSH page to 7 / 15 / 30 / 60 / 90 / 180 / 365 days, a custom 7–3650 days, or never. Before a cleanup the app writes `plan.cleanup-backup.json` and keeps an undo entry. Goals favourited as achievements are never auto-cleaned, appear under their own Achievements section, and can be returned to ordinary completed goals at any time.
 - **Asks before completing when the last step is ticked**: the manual "Mark complete" action is always available. Ticking the final unfinished step asks "已完成 / 还没". Choosing "还没" suppresses repeated prompts for the same set of steps until the step set changes (for example, a new step is added).
-- **Customizable appearance**: follow system, light, or dark theme; six preset accent colours plus a system colour picker. Settings are local and applied immediately.
+- **Customizable appearance**: follow system, light, or dark theme; six preset accent colours plus a system colour picker. The brand icon, highlight card, buttons, and progress bars follow the accent together, and changes apply locally and immediately.
+- **A dedicated Settings dialog**: the toolbar's Settings button collects the completed-retention period (including custom days), the default horizon for new goals, the prompt after all steps are ticked, the running version, and an "Open data folder" button. Appearance now only handles theme and colour.
 
-| Goal details, advice, and notes | Appearance |
+| Goal details and inline date editing | Settings and retention |
 | --- | --- |
-| ![Goal details with advice and notes](docs/widget-details.png) | ![Appearance settings](docs/widget-appearance.png) |
+| ![Goal details with advice, notes, and date editing](docs/widget-details.png) | ![Settings and retention](docs/widget-settings.png) |
 
 - **Automatic check when DSH starts**: whenever DSH starts and loads the plugin, it checks local data, writes a connection heartbeat, and queues a startup sync request to the primary planning conversation. The assistant then checks for anything missed and replies briefly without dumping the whole board.
 - **Does not depend on DSH running**: the standalone desktop app has its own process, runtime, data folder, and shortcut. It remains usable for viewing and editing when DSH is closed; reopening DSH reconnects automatically and runs the startup check.
@@ -133,6 +134,7 @@ Advice and notes are stored as `goal.notes: [{ id, kind: 'advice' | 'note' | 'de
   - `POST /action`: add, edit, complete, undo, and advice/note actions from the page.
   - `POST /widget`: `open`, `close`, `setAutoWithDSH`, `setAutostart`.
 - The widget reads and writes the same data in its own child process through Electron `preload`'s `window.planBoard`. It opens no network port.
+- Appearance and interface preferences (theme, accent, always-on-top, window position, default horizon for new goals, completion-prompt switch) live in `widget-state.json`; the retention period lives in `settings.completedRetentionDays` inside `plan.json`.
 - Every write validates the goal `version` and uses a file lock, atomic replacement, an undo stack (up to 20 steps), and history (up to 80 entries). A stale request receives a conflict error instead of silently overwriting newer changes.
 - `bridge.json` stores the DSH PID, session ID, heartbeat, startup-check timestamp, check result, and notification result. If 45 seconds pass without a heartbeat, the widget shows standalone mode.
 
@@ -171,12 +173,12 @@ node tools\ui-check.mjs
 
 - **25 unit tests** cover storage, undo/conflicts, primary-conversation enforcement, advice and notes, completion prompts, cleanup and achievements, startup notification and heartbeat, legacy migration, desktop shortcuts, and the client entry.
 - **`tools/smoke-widget.mjs`** launches a real standalone widget with isolated data, runtime, and shortcuts under `.smoke-data`, and captures a screenshot through Electron.
-- **`tools/ui-check.mjs`** drives the real widget over the DevTools protocol and verifies creating/editing goals (including dropdown and date controls), step-completion prompts and "还没" suppression, manual completion, the 3-card limit and full completed history, favouriting achievements, retention settings, every collapsible section, advice and notes, appearance, undo, connection state, and legacy migration.
+- **`tools/ui-check.mjs`** drives the real widget over the DevTools protocol and verifies creating/editing goals (including dropdown and date controls), editing and clearing a target date in goal details, step-completion prompts and "还没" suppression, manual completion, the 3-card limit and full completed history, favouriting achievements, appearance with an accent-following brand icon, retention settings (presets and custom days), default horizon, completion-prompt switch and version display, every collapsible section, advice and notes, undo, connection state, and legacy migration.
 - After changing source files, reinstall the plugin snapshot into the DSH profile. Otherwise DSH keeps running the previously installed copy.
 
 ## Versioning
 
-This repository uses semantic versioning and `vX.Y.Z` tags. Changes for each version are recorded in [CHANGELOG.md](CHANGELOG.md). The current version is `0.4.0`, tagged `v0.4.0`. The `main` branch is kept runnable; every release must pass the unit tests and `npm run check`. GitHub Actions repeats these checks on a Windows runner.
+This repository uses semantic versioning and `vX.Y.Z` tags. Changes for each version are recorded in [CHANGELOG.md](CHANGELOG.md). The current version is `0.5.0`, tagged `v0.5.0`. The `main` branch is kept runnable; every release must pass the unit tests and `npm run check`. GitHub Actions repeats these checks on a Windows runner.
 
 Please open an Issue before starting a contribution so scope can be discussed, and describe test results in the pull request.
 

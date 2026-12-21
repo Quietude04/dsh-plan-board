@@ -2,6 +2,25 @@
 
 All notable changes to **dsh-plan-board** are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.5.0 - 2026-12-21
+
+### Added
+
+- A dedicated **Settings** dialog beside New goal and Appearance. It now holds completed-retention choices (7 / 15 / 30 / 60 / 90 / 180 / 365 days or never, plus a custom 7–3650-day input), the default short/long horizon for new goals, the completion-prompt switch, the running widget version, and an "Open data folder" button.
+- Edit or clear a goal's target date directly in its detail dialog, without reopening the goal editor.
+- The brand icon now follows the selected system accent colour, including its gradient and shadow.
+
+### Changed
+
+- The Appearance dialog is limited to theme and accent colour; completed retention has moved to Settings.
+- New goals start with the saved default horizon.
+- The widget runtime version is read from `package.json` instead of a hard-coded constant.
+- README, English README, screenshots and the real-widget UI check cover the new Settings dialog, target-date editing and accent-following brand icon.
+
+### Fixed
+
+- Widget version labels and the DSH page no longer disagree after a release bump.
+
 ## 0.4.0 - 2026-12-21
 
 ### Added
