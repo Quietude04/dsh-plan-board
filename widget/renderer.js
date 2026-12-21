@@ -13,15 +13,21 @@
     { name: '石墨', value: '#4d5b63' },
   ];
 const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
-  const TOOLBAR_SORTABLE = ['timer', 'appearance', 'settings', 'undo'];
-  const TOOLBAR_REORDER_ENABLED = false;
+  const TOOLBAR_SORTABLE = ['quotes', 'timer', 'appearance', 'settings', 'undo'];
+  const TOOLBAR_REORDER_ENABLED = true;
   function normalizeToolbarOrder(value) {
     if (!TOOLBAR_REORDER_ENABLED) return [...TOOLBAR_SORTABLE];
     const order = [];
     if (Array.isArray(value)) {
       for (const key of value) if (TOOLBAR_SORTABLE.includes(key) && !order.includes(key)) order.push(key);
     }
-    for (const key of TOOLBAR_SORTABLE) if (!order.includes(key)) order.push(key);
+    // A preference saved before a toolbar button existed has no slot for it.
+    // Insert that new button at its default place instead of appending it:
+    // "加油" should sit directly beside "新建目标" for existing users too.
+    for (let index = 0; index < TOOLBAR_SORTABLE.length; index += 1) {
+      const key = TOOLBAR_SORTABLE[index];
+      if (!order.includes(key)) order.splice(Math.min(index, order.length), 0, key);
+    }
     return order;
   }
   const THEME_NEXT = { system: 'light', light: 'dark', dark: 'system' };
@@ -318,7 +324,10 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   function buildToolbarButton(key) {
     let node;
     const dragHint = TOOLBAR_REORDER_ENABLED ? ' · 长按拖动排序' : '';
-    if (key === 'timer') {
+    if (key === 'quotes') {
+      node = button('tool-btn', '加油'); node.dataset.action = 'quotes-open';
+      node.title = `打开鼓励语，挑一句或收藏喜欢的句子${dragHint}`;
+    } else if (key === 'timer') {
       node = button('tool-btn', '计时'); node.dataset.action = 'timer-open';
       node.title = `${state.timer?.active ? '查看当前计时和计时记录' : '开始倒计时、正计时或番茄钟，也可以关联一个目标'}${dragHint}`;
     } else if (key === 'appearance') {
@@ -363,11 +372,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     const a = el('span', 'summary-item'); append(a, '进行中 ', el('strong', '', active.length)); append(counts, a);
     if (paused > 0) { const p = el('span', 'summary-item'); append(p, '已暂停 ', el('strong', '', paused)); append(counts, p); }
     const encouragement = el('div', 'summary-encouragement');
-    const cheer = button('summary-cheer', '加油');
-    cheer.type = 'button';
-    cheer.dataset.action = 'quotes-open';
-    cheer.title = '打开鼓励语，挑一句或收藏喜欢的句子';
-    cheer.setAttribute('aria-label', '打开鼓励语面板');
     const quote = button('summary-quote', '');
     quote.type = 'button';
     quote.dataset.action = 'quotes-open';
@@ -375,7 +379,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     quote.setAttribute('aria-label', '查看鼓励语');
     const track = el('span', 'summary-quote-track', currentQuoteText());
     append(quote, track);
-    append(encouragement, cheer, quote);
+    append(encouragement, quote);
     append(row, counts, encouragement);
     return row;
   }
@@ -1905,8 +1909,8 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   nodes.minBtn.addEventListener('click', () => { bridge.window.minimize(); });
   nodes.closeBtn.addEventListener('click', () => { bridge.window.close(); });
 
-  const TOOLBAR_HOLD_MS = 360;
-  const TOOLBAR_MOVE_CANCEL = 6;
+  const TOOLBAR_HOLD_MS = 320;
+  const TOOLBAR_MOVE_CLICK_TOLERANCE = 6;
   const TOOLBAR_CLICK_LOCK_MS = 420;
 
   function resetToolbarButtonStyle(button) {
@@ -1967,6 +1971,12 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     document.body.append(drag.button);
     drag.ghostX = rect.left;
     drag.ghostY = rect.top;
+    // A real hand rarely stays perfectly still while holding. Keep tracking the
+    // pointer during the hold and start the lift at wherever it currently is.
+    if (drag.moved) {
+      positionToolbarGhost(drag, drag.lastX, drag.lastY);
+      moveToolbarPlaceholder(drag, drag.lastX, drag.lastY);
+    }
   }
 
   function moveToolbarPlaceholder(drag, x, y) {
@@ -2026,7 +2036,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     const bar = button.closest('.board-toolbar');
     if (!bar) return;
     if (toolbarDrag) cancelToolbarDrag(true);
-    const drag = { pointerId: event.pointerId, pointerType: event.pointerType, button, bar, startX: event.clientX, startY: event.clientY, active: false, placeholder: null, holdTimer: null, animations: [] };
+    const drag = { pointerId: event.pointerId, pointerType: event.pointerType, button, bar, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, moved: false, active: false, placeholder: null, holdTimer: null, animations: [] };
     toolbarDrag = drag;
     drag.holdTimer = setTimeout(() => activateToolbarDrag(drag), TOOLBAR_HOLD_MS);
     window.addEventListener('pointermove', onToolbarPointerMove, true);
@@ -2040,7 +2050,9 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     const drag = toolbarDrag;
     if (!drag || event.pointerId !== drag.pointerId) return;
     if (!drag.active) {
-      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > TOOLBAR_MOVE_CANCEL) cancelToolbarDrag(true);
+      drag.lastX = event.clientX;
+      drag.lastY = event.clientY;
+      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > TOOLBAR_MOVE_CLICK_TOLERANCE) drag.moved = true;
       return;
     }
     event.preventDefault();
@@ -2061,7 +2073,11 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   function onToolbarPointerUp(event) {
     const drag = toolbarDrag;
     if (!drag || event.pointerId !== drag.pointerId) return;
-    if (!drag.active) { cancelToolbarDrag(true); return; }
+    if (!drag.active) {
+      if (drag.moved) toolbarClickBlockedUntil = Date.now() + TOOLBAR_CLICK_LOCK_MS;
+      cancelToolbarDrag(true);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     toolbarClickBlockedUntil = Date.now() + TOOLBAR_CLICK_LOCK_MS;

@@ -227,7 +227,7 @@ async function main() {
   assert(summaryLook.text.length > 0 && !summaryLook.rowText.includes('已完成步骤'), 'the summary row replaces completed-step counts with an encouraging line');
   assert(summaryLook.overflow === 'hidden' && summaryLook.nowrap === 'nowrap', 'the encouraging line lives in a horizontal single-line scroller');
   assert(summaryLook.align === 'right' && summaryLook.cursor === 'pointer' && summaryLook.tag === 'BUTTON', 'the encouraging line is right-aligned and clickable');
-  await click('.summary-cheer');
+  await click('.board-toolbar [data-tool="quotes"]');
   await waitFor(`!!document.querySelector('.quotes-modal')`, 'encouragement picker opens from the summary');
   const library = await evaluate(`(() => ({
     total: document.querySelectorAll('.quote-item').length,
@@ -865,12 +865,99 @@ async function main() {
   for (let attempt = 0; attempt < 30 && statSync(logFile).size >= logsBeforeCleanup; attempt += 1) await wait(100);
   assert(statSync(logFile).size < logsBeforeCleanup, 'runtime log is truncated by the cache cleanup');
 
-  // 12d. The toolbar order is fixed in this release. The inline 加油 control
-  //     still opens the encouragement panel beside the summary sentence.
+  // 12d. The plain 加油 control is a movable toolbar button next to 新建目标.
+  //      The toolbar buttons can be long-pressed and dropped to reorder them.
   await evaluate(`document.querySelector('.board-toolbar').scrollIntoView({ block: 'start' })`);
   await wait(250);
-  assert(JSON.stringify(await evaluate(`[...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => node.dataset.tool)`)) === JSON.stringify(['new-goal', 'timer', 'appearance', 'settings', 'undo']), 'the toolbar buttons stay in their fixed release order');
-  assert(await evaluate(`(() => { const cheer = document.querySelector('.summary-row .summary-encouragement .summary-cheer'); return cheer?.textContent.trim() === '加油' && !cheer.querySelector('svg') && !!document.querySelector('.summary-encouragement .summary-quote') && !document.querySelector('.board-toolbar [data-tool="quotes"]'); })()`), 'the plain 加油 button sits inline with the encouragement sentence, not in the toolbar');
+  assert(await evaluate(`(() => { const cheer = document.querySelector('.board-toolbar > .tool-btn[data-tool="quotes"]'); return cheer?.textContent.trim() === '加油' && !cheer.querySelector('svg') && !!document.querySelector('.summary-encouragement .summary-quote') && !document.querySelector('.summary-cheer'); })()`), 'the plain 加油 button sits in the toolbar beside 新建目标, not in the summary row');
+  const toolbarOrder = () => evaluate(`[...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => node.dataset.tool)`);
+  const toolbarBox = tool => evaluate(`(() => { const node = document.querySelector('.board-toolbar > .tool-btn[data-tool="${tool}"]'); if (!node) return null; const box = node.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2, left: box.left, right: box.right, top: box.top, bottom: box.bottom }; })()`);
+  const mouse = (type, x, y, extra = {}) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, buttons: type === 'mousePressed' ? 1 : 0, ...extra });
+  const defaultOrder = ['new-goal', 'quotes', 'timer', 'appearance', 'settings', 'undo'];
+  assert(JSON.stringify(await toolbarOrder()) === JSON.stringify(defaultOrder), 'the toolbar starts in its default order');
+
+  // A short mouse click must still act as a click, not a drag.
+  const timerBox = await toolbarBox('timer');
+  await mouse('mouseMoved', timerBox.x, timerBox.y);
+  await mouse('mousePressed', timerBox.x, timerBox.y);
+  await wait(80);
+  await mouse('mouseReleased', timerBox.x, timerBox.y);
+  await waitFor(`!!document.getElementById('timerForm')`, 'a quick click on 计时 still opens the timer');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.modal-sheet')`, 'timer dialog closed after quick-click check');
+
+  // A real hand can drift a little while holding. Such a drag must still lift
+  // instead of being mistaken for a cancelled click.
+  const settingsBox = await toolbarBox('settings');
+  await mouse('mouseMoved', settingsBox.x, settingsBox.y);
+  await mouse('mousePressed', settingsBox.x, settingsBox.y);
+  await wait(90);
+  await mouse('mouseMoved', settingsBox.x + 10, settingsBox.y, { buttons: 1 });
+  await wait(340);
+  await waitFor(`document.querySelector('.tool-btn.is-dragging')?.dataset.tool === 'settings' && !!document.querySelector('.tool-drag-placeholder')`, 'holding and drifting a little still lifts Settings');
+  const dropX = timerBox.left + 3;
+  const dropY = timerBox.y;
+  for (const fraction of [0.25, 0.5, 0.75, 1]) {
+    await mouse('mouseMoved', (settingsBox.x + 10) + (dropX - settingsBox.x - 10) * fraction, dropY, { buttons: 1 });
+    await wait(70);
+  }
+  await wait(180);
+  assert(await evaluate(`(() => { const ghost = document.querySelector('.tool-btn.is-dragging'); if (ghost?.dataset.tool !== 'settings') return false; const box = ghost.getBoundingClientRect(); const placeholder = document.querySelector('.tool-drag-placeholder')?.getBoundingClientRect(); return Math.abs(box.left + box.width / 2 - ${dropX}) < 3 && Math.abs(box.top + box.height / 2 - ${dropY}) < 3 && !!placeholder && placeholder.left < box.right + 8 && placeholder.right > box.left - 8; })()`), 'the lifted button follows the pointer over the target slot');
+  await screenshot('ui-12-toolbar-drag.png');
+  await mouse('mouseReleased', dropX, dropY);
+  const leftOrder = ['new-goal', 'quotes', 'settings', 'timer', 'appearance', 'undo'];
+  await waitFor(`JSON.stringify([...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => node.dataset.tool)) === ${JSON.stringify(JSON.stringify(leftOrder))}`, 'dropping before 计时 moves Settings there');
+  await waitNode(() => JSON.stringify(currentState().toolbarOrder) === JSON.stringify(['quotes', 'settings', 'timer', 'appearance', 'undo']), 'the left-side drop order is saved', 9000);
+  await screenshot('ui-12-toolbar-order.png');
+
+  // Drop on empty space past the right end: the button lands at the pointer's
+  // nearest slot, i.e. after the last movable button (and never before 新建目标).
+  const appearanceBox = await toolbarBox('appearance');
+  const undoBox = await toolbarBox('undo');
+  const farRightX = Math.min(380, undoBox.right + 22);
+  await mouse('mouseMoved', appearanceBox.x, appearanceBox.y);
+  await mouse('mousePressed', appearanceBox.x, appearanceBox.y);
+  await wait(420);
+  await waitFor(`document.querySelector('.tool-btn.is-dragging')?.dataset.tool === 'appearance'`, 'holding Appearance lifts it');
+  for (const fraction of [0.3, 0.6, 1]) {
+    await mouse('mouseMoved', appearanceBox.x + (farRightX - appearanceBox.x) * fraction, appearanceBox.y, { buttons: 1 });
+    await wait(70);
+  }
+  await mouse('mouseReleased', farRightX, appearanceBox.y);
+  const rightOrder = ['new-goal', 'quotes', 'settings', 'timer', 'undo', 'appearance'];
+  await waitFor(`JSON.stringify([...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => node.dataset.tool)) === ${JSON.stringify(JSON.stringify(rightOrder))}`, 'dropping past the right end puts Appearance last');
+  await waitNode(() => JSON.stringify(currentState().toolbarOrder) === JSON.stringify(['quotes', 'settings', 'timer', 'undo', 'appearance']), 'the right-side drop order is saved', 9000);
+
+  // Dropping on top of 新建目标 must still leave the fixed primary button first.
+  const timerBox2 = await toolbarBox('timer');
+  const primaryBox = await toolbarBox('new-goal');
+  await mouse('mouseMoved', timerBox2.x, timerBox2.y);
+  await mouse('mousePressed', timerBox2.x, timerBox2.y);
+  await wait(420);
+  await waitFor(`document.querySelector('.tool-btn.is-dragging')?.dataset.tool === 'timer'`, 'holding Timer lifts it');
+  await mouse('mouseMoved', primaryBox.x, primaryBox.y, { buttons: 1 });
+  await wait(180);
+  await mouse('mouseReleased', primaryBox.x, primaryBox.y);
+  const snappedOrder = ['new-goal', 'timer', 'quotes', 'settings', 'undo', 'appearance'];
+  await waitFor(`JSON.stringify([...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => node.dataset.tool)) === ${JSON.stringify(JSON.stringify(snappedOrder))}`, 'dropping on 新建目标 parks the dragged button right after it');
+  assert((await toolbarOrder())[0] === 'new-goal', 'nothing can be dropped before the permanent 新建目标 button');
+
+  // The 加油 button is a first-class movable toolbar item too.
+  const quotesBox = await toolbarBox('quotes');
+  const settingsBox2 = await toolbarBox('settings');
+  await mouse('mouseMoved', quotesBox.x, quotesBox.y);
+  await mouse('mousePressed', quotesBox.x, quotesBox.y);
+  await wait(420);
+  await waitFor(`document.querySelector('.tool-btn.is-dragging')?.dataset.tool === 'quotes'`, 'holding 加油 lifts it');
+  const quotesDropX = settingsBox2.left + settingsBox2.right - settingsBox2.left; // right edge of Settings
+  for (const fraction of [0.3, 0.6, 1]) {
+    await mouse('mouseMoved', quotesBox.x + (quotesDropX - quotesBox.x) * fraction, settingsBox2.y, { buttons: 1 });
+    await wait(70);
+  }
+  await mouse('mouseReleased', quotesDropX, settingsBox2.y);
+  const quotesMovedOrder = ['new-goal', 'timer', 'settings', 'quotes', 'undo', 'appearance'];
+  await waitFor(`JSON.stringify([...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => node.dataset.tool)) === ${JSON.stringify(JSON.stringify(quotesMovedOrder))}`, 'dropping 加油 after Settings moves it there');
+  await waitNode(() => JSON.stringify(currentState().toolbarOrder) === JSON.stringify(['timer', 'settings', 'quotes', 'undo', 'appearance']), 'the moved 加油 position is saved', 9000);
 
   // 13. The top-bar entry opens the separate transparent floating ball. Its
   //     skin can be switched live, clicking expands it, and the panel button restores the board.

@@ -2,6 +2,24 @@
 
 All notable changes to **dsh-plan-board** are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.7.0 - 2026-12-22
+
+### Added
+
+- **Toolbar drag ordering**: the plain-text **加油** button and the Timer, Appearance, Settings, and Undo buttons can be long-pressed and dragged into a new order. The held button lifts with a subtle tilt and follows the pointer; releasing drops it into the slot under the pointer. The fixed **New goal** button always stays first and cannot be moved or passed. The chosen order persists in `widget-state.json` and survives restarts, while a quick click still performs the button's normal action.
+- **加油 is back on the toolbar row**: the plain-text **加油** control with no heart icon now sits beside **New goal** and can be dragged like the other toolbar buttons. The summary row shows only the active goal count and the clickable encouraging sentence. Clicking **加油** or the sentence opens the encouragement panel with 30 Chinese and 10 English sentences, favourites, and the reconnect auto-refresh switch.
+
+### Fixed
+
+- Holding a toolbar button no longer cancels as soon as the pointer drifts by a few pixels. The press threshold allows small hand movement while waiting for the hold, and once lifted the button follows the actual pointer coordinates, including at release.
+- Dragging onto or near **New goal** snaps the dragged button right after it instead of before it. Dropping past the right end places the button last, and keyboard/Escape cancellation restores the original order.
+- Undo and other disabled-style toolbar buttons remain draggable; they only block their normal click action.
+
+### Tests
+
+- 44 Node unit tests, syntax checks, and the isolated real-widget UI check pass locally. The new UI coverage includes quick-click preservation, a jittery hold that still lifts, pointer-following feedback, left/right/before-**New goal** drops, dragging the **加油** button itself, and persisted order, alongside the existing encouragement and timer coverage.
+- Documentation now reports the actual unit-test total (44). Earlier 0.6.2 notes mistakenly said 45; that release's code and tests were unaffected.
+
 ## 0.6.2 - 2026-12-22
 
 ### Added

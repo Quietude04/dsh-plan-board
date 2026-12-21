@@ -38,7 +38,7 @@ const DOCK_SETTLE_MS = 140;
 const BALL_SIZE = 96;
 const BALL_W = 300;
 const BALL_H = 132;
-const TOOLBAR_KEYS = ['timer', 'appearance', 'settings', 'undo'];
+const TOOLBAR_KEYS = ['quotes', 'timer', 'appearance', 'settings', 'undo'];
 
 function normalizeToolbarOrder(value) {
   const order = [];

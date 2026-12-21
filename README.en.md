@@ -22,10 +22,11 @@ For a complex or uncertain plan, the assistant first considers priorities, risks
 - **Advice and notes**: assistant suggestions, ordinary notes, and confirmed decisions live in the goal details, where you can read, edit, or delete them.
 - **Completion check and achievements**: ticking the final step asks whether to complete the goal. Choosing "not yet" suppresses repeat prompts for the same set of steps, while manual "Mark complete" remains available. Ordinary completed goals are cleaned up after a retention period (90 days by default); goals favourited as achievements are kept permanently.
 - **Appearance and settings**: themes can follow the system, or be light or dark; preset and custom accent colours are supported. The top-bar theme button cycles directly through the themes. The Settings dialog brings together retention, undo depth, the default horizon for new goals, completion prompts, top-edge docking, startup sync, and category-based local cache clearing.
+- **Toolbar ordering**: apart from the fixed **New goal** button, Cheer, Timer, Appearance, Settings, and Undo can be reordered by pressing and holding, then dragging. The held button lifts and follows the pointer, then drops into the slot under the pointer when released. Small pointer drift does not cancel the hold, and a quick click keeps its original action. **New goal** always stays first; the order is saved automatically and survives restarts.
 - **Focus timer**: countdown, stopwatch, and pomodoro modes, with pause, resume, finish and save, or cancel. A session can record time only, or be linked to a goal and one of its unfinished steps. Timer history entries can be deleted individually or cleared directly from the timer panel.
 - **Daily check-ins and focus statistics**: not every long-term goal needs a check-in. When starting a countdown or pomodoro, tick "also add this session to the goal's daily check-ins when it ends" for the chosen long-term goal; the day is written only when the session finishes. Goals with check-ins enabled show current streak, longest streak, total days, and the recent 8-week view in their details, where past dates can also be backfilled or removed. Goals with linked timer sessions also show session count, total focus time, active days, a 7-day bar chart, and recent sessions. Finishing a timer or writing a check-in never completes steps or the goal.
 - **Floating ball and top-edge docking**: the top-bar button can turn the widget into an always-on-top minimal ring clock. Click to open a small action panel, or hold and drag anywhere on the ball to move it. Drag the full panel to the top edge and release: the window slides completely off-screen and peeks back when the pointer returns to the top, leaving no visible strip behind. The board stays topmost while docked and restores your original pin preference when it leaves the dock.
-- **Encouragement and 加油**: the summary row shows the active goal count on the left, with a plain-text **加油** pill beside a clickable encouraging sentence. Click either to open the encouragement panel and choose from 30 Chinese and 10 English sentences; the heart beside a sentence favourites it. On reconnecting DSH, a new sentence is chosen by default; switch off "change to a new sentence when DSH reconnects" in the panel to keep the current one until you pick another. A favourited sentence is never replaced automatically. Step progress stays on each goal card.
+- **Encouragement and 加油**: the toolbar beside **New goal** includes a plain-text **加油** button that can be dragged like the other toolbar buttons, while the summary row shows just the active goal count and a clickable encouraging sentence. Click **加油** or the sentence to open the encouragement panel and choose from 30 Chinese and 10 English sentences; the heart beside a sentence favourites it. On reconnecting DSH, a new sentence is chosen by default; switch off "change to a new sentence when DSH reconnects" in the panel to keep the current one until you pick another. A favourited sentence is never replaced automatically. Step progress stays on each goal card.
 - **Startup sync and local-first data**: each time DSH starts, the plugin queues one lightweight check request in the primary conversation and cleans up ordinary completed goals past their retention period. Plans, settings, and timer records stay on this machine. There is no telemetry and the widget opens no network port. The standalone widget keeps running when DSH is closed.
 
 | Goal details and inline date editing | Settings and retention |
@@ -47,6 +48,10 @@ For a complex or uncertain plan, the assistant first considers priorities, risks
 | Encouragement panel |
 | --- |
 | ![Encouragement panel](docs/widget-quotes.png) |
+
+| Holding a toolbar button to drag | Order saved after releasing |
+| --- | --- |
+| ![Holding a toolbar button to drag](docs/widget-toolbar-drag.png) | ![Toolbar order after dragging](docs/widget-toolbar-order.png) |
 
 ## Quick start
 
@@ -126,7 +131,7 @@ On first launch, the plugin copies an app-owned Electron runtime into the app fo
 - **DSH plugin (`src/`)**: `index.js` registers the `plan_*` tools, page routes, assistant guidance, and startup sync; `store.js` owns the plan data, file locking, version checks, undo, and history; `view.js` provides the next-step recommendation and view data; `widget-manager.js` manages the standalone runtime and launch.
 - **DSH page (`client.js`)**: registers the **Rising** sidebar entry, reads state and sends actions through `/api/plugins/dsh-plan-board`, and shares the same data as the widget.
 - **Desktop widget (`widget/`)**: Electron main process (`main.cjs`), preload bridge (`preload.cjs`), interface (`renderer.js` / `styles.css`), timer state machine (`timer-model.cjs`), encouragement selection and favourites (`quote-model.cjs`), and docking policy (`dock-policy.cjs`). The interface reads and writes local data through the preload bridge; it opens no network port.
-- **Shared data**: `plan.json` holds goals, steps, notes, and settings; `timer.json` holds the active timer and history; `quotes.json` holds the current sentence, favourites, and the "refresh on DSH reconnection" switch; `widget-state.json` holds window and appearance preferences; `bridge.json` holds the DSH heartbeat and startup-check state.
+- **Shared data**: `plan.json` holds goals, steps, notes, and settings; `timer.json` holds the active timer and history; `quotes.json` holds the current sentence, favourites, and the "refresh on DSH reconnection" switch; `widget-state.json` holds window and appearance preferences (including toolbar order); `bridge.json` holds the DSH heartbeat and startup-check state.
 - **Consistency**: every write checks the goal version and uses a file lock, atomic replacement, an undo stack, and history. A stale request receives a conflict error instead of silently overwriting newer data.
 
 For implementation details, see the source and [CHANGELOG.md](CHANGELOG.md).
@@ -136,10 +141,10 @@ For implementation details, see the source and [CHANGELOG.md](CHANGELOG.md).
 ```text
 dsh-plan-board/
 ├─ src/                  # DSH plugin: entry, storage, view, paths, widget runtime management
-├─ widget/               # Standalone Electron widget: main process, preload, UI, timer, docking
+├─ widget/               # Standalone Electron widget: main process, preload, UI, timer, encouragement, docking
 ├─ assets/               # Console-free launchers and shortcut scripts
 ├─ client.js             # DSH "Rising" page in the sidebar
-├─ tests/                # 45 Node unit tests
+├─ tests/                # 44 Node unit tests
 ├─ tools/                # Real-widget smoke test and UI interaction check
 ├─ docs/                 # Interface screenshots
 ├─ CHANGELOG.md
@@ -159,12 +164,12 @@ Get-CimInstance Win32_Process -Filter "Name='PlanBoard.exe'" | Where-Object { $_
 node tools\ui-check.mjs
 ```
 
-- The **45 unit tests** cover storage, undo and conflicts, primary-conversation restrictions, advice and notes, completion prompts, cleanup and achievements, startup notifications and heartbeats, legacy migration, shortcuts, the client entry, goal deletion, check-in history, undo depth, the timer model and state repair, selective cache clearing, the temporary topmost policy while docked, and encouragement selection, favourites, and automatic refresh.
-- **`smoke-widget` and `ui-check`** use only the repository's `.smoke-data` isolated data, runtime, and shortcuts. They launch the real widget and verify main interactions over the DevTools protocol. The cleanup command above matches only test instances whose command line contains `.smoke-data`. UI checks also cover the inline **加油** entry, the encouragement panel, favourites, and refresh-on-reconnect behaviour.
+- The **44 unit tests** cover storage, undo and conflicts, primary-conversation restrictions, advice and notes, completion prompts, cleanup and achievements, startup notifications and heartbeats, legacy migration, shortcuts, the client entry, goal deletion, check-in history, undo depth, the timer model and state repair, selective cache clearing, the temporary topmost policy while docked, and encouragement selection, favourites, and automatic refresh.
+- **`smoke-widget` and `ui-check`** use only the repository's `.smoke-data` isolated data, runtime, and shortcuts. They launch the real widget and verify main interactions over the DevTools protocol. The cleanup command above matches only test instances whose command line contains `.smoke-data`. UI checks also cover the toolbar **加油** entry, the encouragement panel, favourites, refresh-on-reconnect behaviour, and toolbar drag ordering (lifting after slight drift, dropping under the pointer, dragging **加油** like any other movable button, keeping **New goal** first, and saving the order).
 
 ## Versioning
 
-The repository follows semantic versioning with `vX.Y.Z` tags; changes for each release are recorded in [CHANGELOG.md](CHANGELOG.md). The current version is **0.6.2** (the previous release is `0.6.1`). The `main` branch stays runnable; a release must pass the unit tests and `npm run check`, and GitHub Actions repeats these checks on a Windows runner.
+The repository follows semantic versioning with `vX.Y.Z` tags; changes for each release are recorded in [CHANGELOG.md](CHANGELOG.md). The current version is **0.7.0** (the previous release is `0.6.2`). The `main` branch stays runnable; a release must pass the unit tests and `npm run check`, and GitHub Actions repeats these checks on a Windows runner.
 
 Found a problem? Open an Issue. Before contributing code, please open an Issue to discuss the scope, and describe your test results in the pull request.
 
