@@ -1,0 +1,520 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { deriveNext, progressOf, publicGoal, statsOf, summarize } from './view.js';
+
+export const HORIZONS = ['short', 'long'];
+export const STATUSES = ['active', 'paused', 'done', 'dropped'];
+export const NOTE_KINDS = ['note', 'advice', 'decision'];
+export const MUTATING_ACTIONS = ['goal.add', 'goal.update', 'step.add', 'step.update', 'step.remove', 'focus.set', 'note.add', 'note.update', 'note.remove'];
+export const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+
+const DEFAULT_FOCUS = () => ({ goalId: null, stepId: null, note: '' });
+const NOTE_LABELS = { note: '备注', advice: '建议', decision: '已确认的决定' };
+export function emptyData() {
+  return {
+    format: 1,
+    revision: 0,
+    updatedAt: null,
+    binding: { sessionId: null, boundAt: null },
+    counters: { goal: 0, step: 0, note: 0 },
+    goals: [],
+    focus: DEFAULT_FOCUS(),
+    history: [],
+    undoStack: [],
+  };
+}
+
+function text(value, label, max, { empty = false } = {}) {
+  if (typeof value !== 'string') throw fail(`${label}需要文字。`);
+  const trimmed = value.trim();
+  if ((!empty && trimmed.length === 0) || trimmed.length > max) {
+    throw fail(`${label}需为${empty ? '不超过' : '1 至'} ${max} 字的文字。`);
+  }
+  return trimmed;
+}
+
+function dateValue(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw fail('日期请使用 YYYY-MM-DD 格式，例如 2027-03-31。');
+  const parsed = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) throw fail('日期不是有效的日历日期。');
+  return value;
+}
+
+function expectedVersion(value) {
+  if (!Number.isSafeInteger(value) || value < 1) throw fail('expectedVersion 必须是 plan_get 返回的正整数版本号。');
+  return value;
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function noteText(value) {
+  const cleaned = text(value, '建议或备注', 2000);
+  return cleaned;
+}
+
+function noteKind(value, { fallback = 'note' } = {}) {
+  const kind = value === undefined ? fallback : value;
+  if (!NOTE_KINDS.includes(kind)) throw fail('kind 必须是 advice（建议）、note（备注）或 decision（已确认的决定）。');
+  return kind;
+}
+
+function ensureNoteCounter(data) {
+  if (Number.isSafeInteger(data.counters.note) && data.counters.note >= 0) return;
+  let maximum = 0;
+  for (const goal of data.goals) {
+    for (const note of goal.notes || []) {
+      const match = /^n(\d+)$/.exec(note.id);
+      if (match) maximum = Math.max(maximum, Number(match[1]));
+    }
+  }
+  data.counters.note = maximum;
+}
+
+function assertValid(data) {
+  const invalid = () => fail('规划数据格式无效，已停止写入以保护原数据。', 500);
+  if (!data || data.format !== 1 || !Number.isSafeInteger(data.revision) || data.revision < 0) throw invalid();
+  if (!data.binding || (data.binding.sessionId !== null && typeof data.binding.sessionId !== 'string')) throw invalid();
+  if (!data.counters || !Number.isSafeInteger(data.counters.goal) || data.counters.goal < 0 || !Number.isSafeInteger(data.counters.step) || data.counters.step < 0) throw invalid();
+  if (data.counters.note !== undefined && (!Number.isSafeInteger(data.counters.note) || data.counters.note < 0)) throw invalid();
+  if (!Array.isArray(data.goals) || !Array.isArray(data.history) || !Array.isArray(data.undoStack)) throw invalid();
+  if (!data.focus || !('goalId' in data.focus) || !('stepId' in data.focus) || typeof data.focus.note !== 'string') throw invalid();
+  const goalIds = new Set();
+  const stepIds = new Set();
+  for (const goal of data.goals) {
+    if (!goal || typeof goal.id !== 'string' || goalIds.has(goal.id)) throw invalid();
+    goalIds.add(goal.id);
+    if (!HORIZONS.includes(goal.horizon) || !STATUSES.includes(goal.status) || typeof goal.title !== 'string' || typeof goal.why !== 'string' || typeof goal.version !== 'number') throw invalid();
+    if (!Array.isArray(goal.steps)) throw invalid();
+    if (goal.notes !== undefined && !Array.isArray(goal.notes)) throw invalid();
+    const noteIds = new Set();
+    if ((goal.notes || []).length > 30) throw invalid();
+    for (const note of goal.notes || []) {
+      if (!note || typeof note.id !== 'string' || !note.id || noteIds.has(note.id) || !NOTE_KINDS.includes(note.kind) || typeof note.text !== 'string' || note.text.length === 0 || note.text.length > 2000) throw invalid();
+      noteIds.add(note.id);
+    }
+    for (const step of goal.steps) {
+      if (!step || typeof step.id !== 'string' || stepIds.has(step.id) || typeof step.title !== 'string' || typeof step.done !== 'boolean' || typeof step.note !== 'string') throw invalid();
+      stepIds.add(step.id);
+    }
+  }
+  for (const entry of data.undoStack) {
+    if (!entry || !entry.state || !Array.isArray(entry.state.goals)) throw invalid();
+  }
+  return data;
+}
+
+export class PlanStore {
+  constructor(file) {
+    this.file = file;
+  }
+
+  async load() {
+    let raw;
+    try {
+      raw = await readFile(this.file, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return emptyData();
+      throw fail(`规划数据读取失败：${error.message}`, 500);
+    }
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw fail('规划数据不是有效 JSON，已停止写入以保护原文件。', 500);
+    }
+    return assertValid(data);
+  }
+
+  async lock() {
+    await mkdir(dirname(this.file), { recursive: true });
+    const lockPath = `${this.file}.lock`;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      let handle;
+      try {
+        handle = await open(lockPath, 'wx', 0o600);
+        await handle.writeFile(String(process.pid));
+        return async () => {
+          await handle.close().catch(() => {});
+          await unlink(lockPath).catch(() => {});
+        };
+      } catch (error) {
+        if (handle) {
+          await handle.close().catch(() => {});
+          await unlink(lockPath).catch(() => {});
+          throw error;
+        }
+        if (error.code !== 'EEXIST') throw error;
+        try {
+          const pid = Number(await readFile(lockPath, 'utf8'));
+          if (Number.isSafeInteger(pid) && pid > 0) {
+            try { process.kill(pid, 0); }
+            catch (probe) { if (probe.code === 'ESRCH') await unlink(lockPath).catch(() => {}); }
+          } else if (Date.now() - (await stat(lockPath)).mtimeMs > 30000) {
+            await unlink(lockPath).catch(() => {});
+          }
+        } catch (probe) {
+          if (probe.code !== 'ENOENT') throw probe;
+        }
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+    }
+    throw fail('规划台正在保存，请稍后重试。', 409);
+  }
+
+  async save(data) {
+    const temporary = `${this.file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+      await rename(temporary, this.file);
+    } finally {
+      await unlink(temporary).catch(() => {});
+    }
+  }
+
+  pushUndo(data, label, sessionId, now) {
+    data.undoStack.push({
+      at: now,
+      label,
+      sessionId,
+      state: clone({ goals: data.goals, focus: data.focus, counters: data.counters }),
+    });
+    if (data.undoStack.length > 20) data.undoStack.splice(0, data.undoStack.length - 20);
+  }
+
+  log(data, action, summary, sessionId, now) {
+    data.history.push({ at: now, action, summary, sessionId });
+    if (data.history.length > 80) data.history.splice(0, data.history.length - 80);
+    data.revision++;
+    data.updatedAt = now;
+  }
+
+  findGoal(data, goalId) {
+    const goal = data.goals.find(item => item.id === goalId);
+    if (!goal) throw fail('目标不存在，请先调用 plan_get 获取最新目标 id。', 404);
+    return goal;
+  }
+
+  touch(goal, now) {
+    goal.version++;
+    goal.updatedAt = now;
+  }
+
+  assertBindingForWrite(data, sessionId) {
+    if (!sessionId) throw fail('无法识别当前对话，暂时不能写入规划。请从 DSH 对话中调用规划工具。', 503);
+    if (!data.binding.sessionId) {
+      data.binding = { sessionId, boundAt: new Date().toISOString() };
+      return true;
+    }
+    if (data.binding.sessionId !== sessionId) {
+      throw fail('当前对话不是主规划对话，未写入。若用户明确要把这个对话设为规划主对话，请先调用 plan_bind_here；否则只读取，不要修改。', 403);
+    }
+    return false;
+  }
+
+  applyAction(data, action, args, sessionId, now) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('需要规划操作参数。');
+    switch (action) {
+      case 'goal.add': {
+        const horizon = args.horizon;
+        if (!HORIZONS.includes(horizon)) throw fail('horizon 必须是 short（短期）或 long（长期）。');
+        const title = text(args.title, '目标标题', 120);
+        const why = text(args.why ?? '', '目标原因', 600, { empty: true });
+        const targetDate = dateValue(args.targetDate);
+        const stepTitles = args.steps ?? [];
+        if (!Array.isArray(stepTitles) || stepTitles.length > 12) throw fail('steps 必须是最多 12 条步骤标题的数组。');
+        const cleanSteps = stepTitles.map((value, index) => text(value, `第 ${index + 1} 条步骤`, 200));
+        this.pushUndo(data, `新增目标「${title}」`, sessionId, now);
+        const goal = {
+          id: `g${++data.counters.goal}`,
+          horizon,
+          title,
+          why,
+          targetDate,
+          status: 'active',
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          notes: [],
+          steps: cleanSteps.map(value => ({
+            id: `s${++data.counters.step}`,
+            title: value,
+            done: false,
+            note: '',
+            createdAt: now,
+            updatedAt: now,
+            completedAt: null,
+          })),
+        };
+        data.goals.push(goal);
+        this.log(data, action, `新增${horizon === 'short' ? '短期' : '长期'}目标「${title}」${goal.steps.length ? `，含 ${goal.steps.length} 步` : ''}`, sessionId, now);
+        return { created: { goalId: goal.id, version: goal.version, stepIds: goal.steps.map(step => step.id), goal: publicGoal(goal) }, message: '目标已添加。' };
+      }
+      case 'goal.update': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
+        const fields = ['title', 'why', 'targetDate', 'horizon', 'status']
+          .filter(key => Object.hasOwn(args, key) && args[key] !== undefined);
+        if (fields.length === 0) throw fail('请至少提供一个要修改的目标字段。');
+        if (args.horizon !== undefined && !HORIZONS.includes(args.horizon)) throw fail('horizon 必须是 short 或 long。');
+        if (args.status !== undefined && !STATUSES.includes(args.status)) throw fail('status 必须是 active、paused、done 或 dropped。');
+        this.pushUndo(data, `修改目标「${goal.title}」`, sessionId, now);
+        if (args.title !== undefined) goal.title = text(args.title, '目标标题', 120);
+        if (args.why !== undefined) goal.why = text(args.why, '目标原因', 600, { empty: true });
+        if (args.targetDate !== undefined) goal.targetDate = dateValue(args.targetDate);
+        if (args.horizon !== undefined) goal.horizon = args.horizon;
+        if (args.status !== undefined) goal.status = args.status;
+        this.touch(goal, now);
+        const changed = fields.map(key => ({ title: '标题', why: '原因', targetDate: '目标日期', horizon: '期限类型', status: '状态' }[key])).join('、');
+        this.log(data, action, `修改${args.horizon !== undefined ? (goal.horizon === 'short' ? '短期' : '长期') : ''}目标「${goal.title}」（${changed}）`, sessionId, now);
+        return { updated: { goalId: goal.id, version: goal.version, goal: publicGoal(goal) }, message: '目标已更新。' };
+      }
+      case 'step.add': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
+        const title = text(args.title, '步骤标题', 200);
+        let position = goal.steps.length;
+        if (args.position !== undefined) {
+          if (!Number.isSafeInteger(args.position) || args.position < 1 || args.position > goal.steps.length + 1) throw fail(`position 必须在 1 到 ${goal.steps.length + 1} 之间。`);
+          position = args.position - 1;
+        }
+        this.pushUndo(data, `给目标「${goal.title}」添加步骤`, sessionId, now);
+        const step = { id: `s${++data.counters.step}`, title, done: false, note: '', createdAt: now, updatedAt: now, completedAt: null };
+        goal.steps.splice(position, 0, step);
+        this.touch(goal, now);
+        this.log(data, action, `给目标「${goal.title}」添加步骤「${title}」`, sessionId, now);
+        return { created: { goalId: goal.id, stepId: step.id, version: goal.version }, message: '步骤已添加。' };
+      }
+      case 'step.update': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
+        const step = goal.steps.find(item => item.id === args.stepId);
+        if (!step) throw fail('步骤不存在，请先 plan_get 获取最新步骤 id。', 404);
+        const fields = ['title', 'done', 'note', 'position'].filter(key => args[key] !== undefined);
+        if (fields.length === 0) throw fail('请至少提供一个要修改的步骤字段。');
+        if (args.done !== undefined && typeof args.done !== 'boolean') throw fail('done 必须是 true 或 false。');
+        let title = step.title;
+        if (args.title !== undefined) title = text(args.title, '步骤标题', 200);
+        let note = step.note;
+        if (args.note !== undefined) note = text(args.note, '步骤备注', 500, { empty: true });
+        let nextIndex = goal.steps.indexOf(step);
+        if (args.position !== undefined) {
+          if (!Number.isSafeInteger(args.position) || args.position < 1 || args.position > goal.steps.length) throw fail(`position 必须在 1 到 ${goal.steps.length} 之间。`);
+          nextIndex = args.position - 1;
+        }
+        this.pushUndo(data, `修改步骤「${step.title}」`, sessionId, now);
+        step.title = title;
+        step.note = note;
+        if (args.done !== undefined && args.done !== step.done) {
+          step.done = args.done;
+          step.completedAt = args.done ? now : null;
+          if (args.done && data.focus.stepId === step.id) data.focus = DEFAULT_FOCUS();
+        }
+        if (args.position !== undefined) {
+          goal.steps.splice(goal.steps.indexOf(step), 1);
+          goal.steps.splice(nextIndex, 0, step);
+        }
+        step.updatedAt = now;
+        this.touch(goal, now);
+        let summary;
+        if (args.done === true) summary = `完成步骤「${title}」`;
+        else if (args.done === false) summary = `把步骤「${title}」恢复为未完成`;
+        else summary = `修改步骤「${title}」`;
+        this.log(data, action, `${summary}（目标「${goal.title}」）`, sessionId, now);
+        return { updated: { goalId: goal.id, stepId: step.id, version: goal.version, goal: publicGoal(goal) }, message: args.done === true ? '步骤已完成。' : '步骤已更新。' };
+      }
+      case 'step.remove': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
+        const index = goal.steps.findIndex(item => item.id === args.stepId);
+        if (index < 0) throw fail('步骤不存在，请先 plan_get 获取最新步骤 id。', 404);
+        const removed = goal.steps[index];
+        this.pushUndo(data, `删除步骤「${removed.title}」`, sessionId, now);
+        goal.steps.splice(index, 1);
+        if (data.focus.stepId === removed.id) data.focus = DEFAULT_FOCUS();
+        this.touch(goal, now);
+        this.log(data, action, `删除步骤「${removed.title}」（目标「${goal.title}」）`, sessionId, now);
+        return { removed: { goalId: goal.id, stepId: removed.id, version: goal.version }, message: '步骤已删除。' };
+      }
+      case 'note.add': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
+        const notes = Array.isArray(goal.notes) ? goal.notes : (goal.notes = []);
+        if (notes.length >= 30) throw fail('这个目标已经记录了 30 条建议/备注，请先整理或删除旧条目。');
+        const kind = noteKind(args.kind ?? 'note');
+        const body = noteText(args.text);
+        ensureNoteCounter(data);
+        this.pushUndo(data, `给目标「${goal.title}」添加${NOTE_LABELS[kind]}`, sessionId, now);
+        const note = { id: `n${++data.counters.note}`, kind, text: body, createdAt: now, updatedAt: now };
+        notes.push(note);
+        this.touch(goal, now);
+        this.log(data, action, `给目标「${goal.title}」添加${NOTE_LABELS[kind]}`, sessionId, now);
+        return { created: { goalId: goal.id, noteId: note.id, version: goal.version, note, goal: publicGoal(goal) }, message: `${NOTE_LABELS[kind]}已添加。` };
+      }
+      case 'note.update': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
+        const notes = Array.isArray(goal.notes) ? goal.notes : [];
+        const note = notes.find(item => item.id === args.noteId);
+        if (!note) throw fail('这条建议或备注不存在，请先 plan_get 获取最新内容。', 404);
+        const fields = ['text', 'kind'].filter(key => args[key] !== undefined);
+        if (fields.length === 0) throw fail('请至少提供 text 或 kind 中的一项来修改。');
+        const nextText = args.text === undefined ? note.text : noteText(args.text);
+        const nextKind = args.kind === undefined ? note.kind : noteKind(args.kind);
+        this.pushUndo(data, `修改目标「${goal.title}」的${NOTE_LABELS[note.kind]}`, sessionId, now);
+        note.text = nextText;
+        note.kind = nextKind;
+        note.updatedAt = now;
+        this.touch(goal, now);
+        this.log(data, action, `修改目标「${goal.title}」的${NOTE_LABELS[nextKind]}`, sessionId, now);
+        return { updated: { goalId: goal.id, noteId: note.id, version: goal.version, note, goal: publicGoal(goal) }, message: '建议/备注已更新。' };
+      }
+      case 'note.remove': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
+        const notes = Array.isArray(goal.notes) ? goal.notes : [];
+        const index = notes.findIndex(item => item.id === args.noteId);
+        if (index < 0) throw fail('这条建议或备注不存在，请先 plan_get 获取最新内容。', 404);
+        const removed = notes[index];
+        this.pushUndo(data, `删除目标「${goal.title}」的${NOTE_LABELS[removed.kind]}`, sessionId, now);
+        notes.splice(index, 1);
+        this.touch(goal, now);
+        this.log(data, action, `删除目标「${goal.title}」的${NOTE_LABELS[removed.kind]}`, sessionId, now);
+        return { removed: { goalId: goal.id, noteId: removed.id, version: goal.version }, message: '建议/备注已删除。' };
+      }
+      case 'focus.set': {
+        const note = args.note === undefined ? undefined : text(args.note, '下一步说明', 300, { empty: true });
+        const goalId = args.goalId || null;
+        const stepId = args.stepId || null;
+        if (!goalId && stepId) throw fail('指定 stepId 时必须同时提供 goalId。');
+        if (!goalId) {
+          const nextFocus = { goalId: null, stepId: null, note: note ?? '' };
+          if (JSON.stringify(nextFocus) === JSON.stringify(data.focus)) return { focus: data.focus, message: '下一步没有变化。' };
+          this.pushUndo(data, '调整下一步', sessionId, now);
+          data.focus = nextFocus;
+          this.log(data, action, nextFocus.note ? '设置下一步说明' : '恢复自动选择下一步', sessionId, now);
+          return { focus: data.focus, message: '下一步已更新。' };
+        }
+        const goal = this.findGoal(data, goalId);
+        if (goal.status !== 'active') throw fail('只能把进行中的目标设为下一步。');
+        let step = null;
+        if (stepId) {
+          step = goal.steps.find(item => item.id === stepId);
+          if (!step) throw fail('步骤不属于该目标，请先 plan_get 核对。', 404);
+          if (step.done) throw fail('这个步骤已经完成，请选择未完成的步骤。');
+        }
+        const nextFocus = { goalId: goal.id, stepId: step?.id || null, note: note ?? '' };
+        if (JSON.stringify(nextFocus) === JSON.stringify(data.focus)) return { focus: data.focus, message: '下一步没有变化。' };
+        this.pushUndo(data, '调整下一步', sessionId, now);
+        data.focus = nextFocus;
+        this.log(data, action, `设置下一步：${nextFocus.note || step?.title || goal.title}`, sessionId, now);
+        return { focus: data.focus, message: '下一步已更新。' };
+      }
+      default:
+        throw fail('不支持的规划操作。');
+    }
+  }
+
+  async mutateTool(sessionId, action, args) {
+    if (!MUTATING_ACTIONS.includes(action)) throw fail('不支持的规划操作。');
+    const release = await this.lock();
+    try {
+      const data = await this.load();
+      const now = new Date().toISOString();
+      const boundNow = this.assertBindingForWrite(data, sessionId);
+      const result = this.applyAction(data, action, args ?? {}, sessionId, now);
+      assertValid(data);
+      await this.save(data);
+      return { ...summarize(data, sessionId, { result }), autoBoundConversation: boundNow };
+    } finally {
+      await release();
+    }
+  }
+
+  async mutateUi(action, args) {
+    if (!MUTATING_ACTIONS.includes(action)) throw fail('不支持的规划操作。');
+    const release = await this.lock();
+    try {
+      const data = await this.load();
+      const now = new Date().toISOString();
+      const result = this.applyAction(data, action, args ?? {}, 'ui', now);
+      assertValid(data);
+      await this.save(data);
+      return result;
+    } finally {
+      await release();
+    }
+  }
+
+  async bindSession(sessionId) {
+    if (!sessionId) throw fail('无法识别当前对话，不能绑定。请在 DSH 的对话中使用此工具。', 503);
+    const release = await this.lock();
+    try {
+      const data = await this.load();
+      const now = new Date().toISOString();
+      const changed = data.binding.sessionId !== sessionId;
+      data.binding = { sessionId, boundAt: now };
+      if (changed) this.log(data, 'binding.bind', '把当前对话设为主规划对话', sessionId, now);
+      assertValid(data);
+      await this.save(data);
+      return summarize(data, sessionId, { message: changed ? '已把当前对话设为主规划对话。' : '当前对话已经是主规划对话。' });
+    } finally {
+      await release();
+    }
+  }
+
+  async undo(actor) {
+    const release = await this.lock();
+    try {
+      const data = await this.load();
+      const now = new Date().toISOString();
+      if (actor !== 'ui') {
+        if (!actor) throw fail('无法识别当前对话，不能撤销。', 503);
+        if (!data.binding.sessionId || data.binding.sessionId !== actor) throw fail('当前对话不是主规划对话，未撤销。', 403);
+      }
+      const entry = data.undoStack.pop();
+      if (!entry) throw fail('没有可以撤销的修改。');
+      data.goals = entry.state.goals;
+      data.focus = entry.state.focus;
+      data.counters = entry.state.counters;
+      // Keep revisions monotonic even when versions from the snapshot are restored.
+      for (const goal of data.goals) {
+        if (!Number.isSafeInteger(goal.version) || goal.version < 1) goal.version = 1;
+      }
+      this.log(data, 'undo', `撤销：${entry.label}`, actor, now);
+      assertValid(data);
+      await this.save(data);
+      return summarize(data, actor === 'ui' ? null : actor, { message: `已撤销：${entry.label}` });
+    } finally {
+      await release();
+    }
+  }
+
+  async summary(sessionId = null) {
+    const data = await this.load();
+    return summarize(data, sessionId);
+  }
+
+  async viewForUi() {
+    const data = await this.load();
+    return {
+      format: data.format,
+      revision: data.revision,
+      updatedAt: data.updatedAt,
+      binding: data.binding,
+      goals: data.goals.map(publicGoal),
+      focus: data.focus,
+      derivedNext: deriveNext(data),
+      stats: statsOf(data),
+      undoCount: data.undoStack.length,
+      recentHistory: data.history.slice(-8).reverse(),
+    };
+  }
+}
+
+export function validateData(data) {
+  return assertValid(data);
+}

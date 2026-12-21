@@ -1,0 +1,64 @@
+{
+  "name": "dsh-plan-board",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "DSH 规划台：从主规划对话整理目标、步骤与下一步，并显示在可独立运行的桌面置顶挂件中。",
+  "author": "Quietude04",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Quietude04/dsh-plan-board.git"
+  },
+  "homepage": "https://github.com/Quietude04/dsh-plan-board#readme",
+  "bugs": {
+    "url": "https://github.com/Quietude04/dsh-plan-board/issues"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "widget",
+    "assets",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "docs",
+    "icon.svg",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-theme"
+      ]
+    }
+  },
+  "pluginPage": {
+    "name": "dsh-plan-board",
+    "title": "规划台"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "check": "node --check src/index.js && node --check src/paths.js && node --check src/store.js && node --check src/view.js && node --check src/widget-manager.js && node --check widget/main.cjs && node --check widget/preload.cjs && node --check widget/renderer.js && node --check client.js"
+  },
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "planning",
+    "desktop-widget"
+  ]
+}
