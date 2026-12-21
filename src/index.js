@@ -70,13 +70,15 @@ const PROMPT = `## 用户的长期规划台（dsh-plan-board 插件）
 当用户在对话中提到目标、近期或长期打算、正在推进或已经完成的事情时，可以主动把可执行的信息整理到用户的长期规划台。这份规划由 DSH 对话和独立桌面挂件共用，跨会话、重启 DSH 后仍会保留；它不是当前会话的任务清单，不要与 Todo 工具或其他任务计划混用。
 - 先调用 plan_get 看已有目标、步骤、focus 和 binding。写入前先读，避免重复建同一个目标；用工具返回的最新 id 与 version。
 - 只有当用户自己表达了目标、完成、改变或要求整理时才写入。不要把闲聊、猜测、AI 自己的建议或用户还在犹豫的想法当成已确认目标。短期/长期按用户原意判断；标题短而可执行，why 只记录用户给出的理由或关键背景；targetDate 仅在用户明确提到期限时用 YYYY-MM-DD，绝不编造日期；步骤要小而具体，通常 2–5 步，不凑数。
-- 如果用户提出的规划比较复杂、缺关键信息或正在纠结，不要只机械记一条目标：先看本会话是否提供跨对话记忆检索工具（例如 memory_search / conversation_search；没有就不要假装查过），用和当前规划相关的关键词找找之前聊过的背景，再把有用的细节拼起来，给出 1–3 条具体、可执行的建议（取舍、顺序、风险、第一步怎么开始）。记忆里的信息如果已经过时或互相矛盾，不要当事实；只引用相关部分，不要搬出无关隐私。关键信息不足时，可以直接问用户 1–3 个最重要的问题，得到回答后再把建议补全。
+- 对复杂、含糊或正在纠结的规划，不要只当记录员，也不要只补充背景或把问题丢回给用户。要主动独立思考并给出真正实用、可执行的建议：先说明关键判断（目标是否现实、最该先做什么、主要风险与取舍），再给出 1–3 条具体建议和一条可行的分阶段规划（通常 3–5 个有顺序的里程碑，写清每一步的行动、完成标准与大致投入；没有依据时明确说明假设，不虚构精确数字）。如果当前会话提供跨对话记忆或历史检索工具（例如 memory_search / conversation_search），可用相关关键词找之前聊过的背景作为补充；没有也不要假装查过，仍要基于当前对话和你的判断给出建议。记忆里的信息过时或矛盾时不要当事实，只取相关部分，不搬出无关隐私。只有当关键信息会显著改变路线时，才问用户 1–3 个最关键的问题，并且可以先给出可讨论的初版方案，不要用一连串问题代替建议。用户认可或明确说要做时，再把确认的部分写成目标、步骤与备注；不要把 AI 自己的建议当成用户已确认的目标。
 - 用户说“只记录”“先记下来就行”“不用规划/不用建议”时，立即照做：只记录用户已经说出的目标、步骤、日期或备注，不追问、不主动扩写、不附建议。用户只是在陈述一件已完成的事时也直接记录完成，不必强行规划。建议与用户确认的决定要分开，不要把 AI 的推测写成事实。
 - 把值得回看的建议、背景备注或用户确认的决定用 plan_note_add 记到对应目标卡里（kind=advice/note/decision，text 写成完整可独立理解的一两句话）；之后用户改了主意用 plan_note_update 更新，用户要求删掉才用 plan_note_remove。用户可以在桌面挂件点开目标卡查看这些详细内容；不要把所有建议都塞进步骤 note，步骤 note 只写该步骤自己的操作细节。
 - 用户说“做完了/已经完成”时，把对应的未完成步骤用 plan_step_update(done:true) 标为完成；只说完一个更大的目标而步骤未逐项完成时，不要凭感觉把所有步骤都标完成。完全结束目标可用 plan_goal_update(status:"done")。用户想暂停可用 paused；计划有变用 goal_update、step_add、step_update、step_remove，不要删掉重来。
+- 已完成目标会按用户设置的天数自动清理（默认 90 天，0 表示永不清理）。用户希望把某条已完成目标长期保留为成就时，用 plan_goal_update(favorite:true)；取消收藏用 favorite:false。只有已完成目标能收藏，恢复为进行中/暂停/放弃会自动取消收藏；成就不会自动清理。用户想调整保留期限时用 plan_retention_set（0 或 7–3650 天），不要擅自改用户的设置。
 - 当用户明确指定了“接下来先做这个”或当前下一步看不出时，用 plan_focus_set 指定聚焦目标/步骤/说明；普通完成一步后不用手动清 focus。plan_undo 用于撤回最近一次误操作。
 - 独立桌面挂件和 DSH 的“规划台”页面里也能直接新增、编辑、标记完成或恢复、撤销；这些来自用户本人的界面操作，不需要在对话里再逐条确认，也不要用旧对话里的计划覆盖它们。
-- DSH 每次启动时会给主规划对话发一次启动同步请求。收到后先 plan_get，检查：进行中目标是否缺少下一步、focus 是否指向已完成或不存在的目标/步骤、最近对话里是否有用户明确说过但尚未录入的完成或新计划。只在有依据时补录；不确定就先问一句，没有变化就简短说明“已检查，无需修改”，不要把整份清单贴出来。
+- 在挂件里手动勾完最后一步时，会弹出“已完成 / 还没”的确认：只有用户选“已完成”或明确说完成时才把它标为 done；用户选“还没”后，不要擅自替用户标记完成或反复追问，除非之后新增了步骤或用户明确说已完成。
+- DSH 每次启动时会给主规划对话发一次启动同步请求。收到后先 plan_get，检查：进行中目标是否缺少下一步、focus 是否指向已完成或不存在的目标/步骤、settings 与 cleanup 是否表明刚做过过期清理、最近对话里是否有用户明确说过但尚未录入的完成或新计划。只在有依据时补录；不确定就先问一句，没有变化就简短说明“已检查，无需修改”，不要把整份清单贴出来。若本次清理了过期条目，在汇报中用一句话告知。
 - 写入受“主规划对话”约束：plan_get 返回 binding 与 isPrimaryConversation。只有 isPrimaryConversation 为 true 才能写；为 false 或 null 时保持只读，可以读取并回答，但不要写入。仅当用户在本对话中明确要求把这里设为主规划对话（例如“以后就在这里规划”）时，才调用 plan_bind_here 改绑，然后继续维护；绝不要自行改绑。主对话中按上文直接维护即可，不必每次反复确认。
 - 更新后用一两句话告诉用户新增/完成了什么、接下来是什么；不要把整个 JSON 原样贴给用户。挂件会自动同步，无需声称你“打开了窗口”。`;
 
@@ -84,7 +86,8 @@ export const STARTUP_PROMPT = `【规划台 · 启动同步检查】
 DSH 刚刚启动，请对用户的长期规划台做一次轻量同步检查：
 1. 先调用 plan_get，核对进行中目标是否有下一步、focus 是否失效、有没有明显遗漏。
 2. 如果当前对话最近明确说了新的完成事项、新计划或改期，按你的规划台说明补录；只依据用户已确认的内容，不要猜测。界面上的新增/修改/完成已经直接保存，不需要重复确认。
-3. 检查完用一两句话回复：已同步了什么，或者“已检查，无需修改”。若没有把握，只问一个简短的问题，不要列整份清单。`;
+3. 核对 plan_get 中的 settings 与 cleanup：如果刚自动清理了过期的已完成目标，简短说明清理了几个；收藏的成就不会被清理。如果本次启动消息末尾带有清理摘要，也把它放进汇报。
+4. 检查完用一两句话回复：已同步了什么，或者“已检查，无需修改”。若没有把握，只问一个简短的问题，不要列整份清单。`;
 
 const str = description => ({ type: 'string', description });
 const nullableStr = description => ({ anyOf: [{ type: 'string' }, { type: 'null' }], description });
@@ -189,6 +192,13 @@ export function makeBridge(ctx, root, store) {
   /** Inspect the saved board once per DSH process, then ask the primary conversation to sync. */
   const runStartupCheck = async () => {
     const checkedAt = now();
+    let cleanup = null;
+    try {
+      cleanup = await store.pruneCompleted({ trigger: 'dsh-startup' });
+      if (cleanup.removedCount) pluginNote(root, `startup cleanup removed=${cleanup.removedCount} titles=${cleanup.removed.map(item => item.title).join(' | ')}`);
+    } catch (error) {
+      pluginNote(root, `startup cleanup failed: ${error.message}`);
+    }
     let view;
     try { view = await store.viewForUi(); }
     catch (error) {
@@ -206,6 +216,7 @@ export function makeBridge(ctx, root, store) {
     if (!bridge.sessionId) notes.push('还没有指定主规划对话');
     if (missingSteps) notes.push(`${missingSteps} 个进行中目标还没有步骤`);
     if (badFocus) notes.push('“现在该做”指向了已完成或不存在的目标');
+    if (cleanup?.removedCount) notes.unshift(`自动清理了 ${cleanup.removedCount} 个过期已完成条目`);
     const checkOk = !badFocus;
     const checkMessage = !bridge.sessionId
       ? '独立运行 · 尚未指定主规划对话'
@@ -232,11 +243,14 @@ export function makeBridge(ctx, root, store) {
       return;
     }
     try {
+      const cleanupLine = cleanup?.removedCount
+        ? `\n补充：本次启动已自动清理 ${cleanup.removedCount} 个过期已完成条目（${cleanup.removed.slice(0, 3).map(item => `「${item.title}」`).join('、')}${cleanup.removedCount > 3 ? ' 等' : ''}）。请在汇报中用一句话说明。`
+        : '';
       await controller.prompt({
         requestId: randomUUID(),
         sessionId,
         mode: 'queue',
-        content: [{ type: 'text', text: STARTUP_PROMPT }],
+        content: [{ type: 'text', text: STARTUP_PROMPT + cleanupLine }],
       }, AbortSignal.timeout(15000));
       const at = now();
       const message = '已通知主规划对话执行启动同步检查。';
@@ -277,7 +291,7 @@ export function apply(ctx) {
     execute: async (args = {}) => run(args ?? {}),
   }));
 
-  register('plan_get', '读取用户跨对话、跨重启保存的长期规划台（目标、步骤、建议/备注、下一步）。写入前先调用它获取最新 id 与 version；会话内任务清单不要用它。', {}, [], async () => store.summary(currentSessionId(ctx)));
+  register('plan_get', '读取用户跨对话、跨重启保存的长期规划台（目标、步骤、建议/备注、下一步、保留设置与最近清理结果）。写入前先调用它获取最新 id 与 version；会话内任务清单不要用它。', {}, [], async () => store.summary(currentSessionId(ctx)));
 
   register('plan_bind_here', '把当前对话设为长期规划台的主规划对话；只有该对话的规划写入会被接受。仅当用户明确要求把本对话设为主规划对话时调用，不要自行改绑。', {}, [], async () => {
     const sessionId = requireSession(ctx);
@@ -295,7 +309,7 @@ export function apply(ctx) {
     return store.mutateTool(sessionId, 'goal.add', args);
   });
 
-  register('plan_goal_update', '修改长期规划台中一个已有目标的标题、原因、期限、短期/长期分类或状态。必须先用 plan_get 取得最新 goalId 与 version。', {
+  register('plan_goal_update', '修改长期规划台中一个已有目标的标题、原因、期限、短期/长期分类、状态或成就收藏。必须先用 plan_get 取得最新 goalId 与 version。', {
     goalId: str('要修改的目标 id，如 g1'),
     expectedVersion: int('plan_get 返回的目标 version（防止覆盖别处的更新）'),
     title: str('新的目标标题，最多 120 字；不修改就省略'),
@@ -303,6 +317,7 @@ export function apply(ctx) {
     targetDate: nullableStr('新的目标日期 YYYY-MM-DD，null 清除；不修改就省略'),
     horizon: { type: 'string', enum: ['short', 'long'], description: '改成短期或长期目标' },
     status: { type: 'string', enum: ['active', 'paused', 'done', 'dropped'], description: 'active=进行中，paused=暂停，done=已完成，dropped=放弃' },
+    favorite: { type: 'boolean', description: 'true=收藏为成就（仅限已完成目标，永不被自动清理）；false=取消收藏并回到普通已完成记录' },
   }, ['goalId', 'expectedVersion'], async args => {
     const sessionId = requireSession(ctx);
     return store.mutateTool(sessionId, 'goal.update', args);
@@ -382,6 +397,13 @@ export function apply(ctx) {
   register('plan_undo', '撤销主规划对话中最近一次对长期规划台的目标/步骤/下一步修改。仅在用户明确说撤销，或发现刚才误操作时使用。', {}, [], async () => {
     const sessionId = requireSession(ctx);
     return store.undo(sessionId);
+  });
+
+  register('plan_retention_set', '设置已完成目标的自动清理期限。仅在用户明确要求修改保留天数时调用；0 表示永不自动清理，否则为 7–3650 天。收藏的成就不会被清理。', {
+    retentionDays: int('保留天数：0=永不自动清理，或 7–3650 的整数（默认 90）'),
+  }, ['retentionDays'], async args => {
+    const sessionId = requireSession(ctx);
+    return store.mutateTool(sessionId, 'settings.update', args);
   });
 
   bridge.write();

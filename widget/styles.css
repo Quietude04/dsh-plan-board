@@ -421,6 +421,17 @@ button {
   font-weight: 600;
 }
 
+.goal-card.is-achievement {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--amber-soft) 45%, var(--surface)), var(--surface));
+  border-color: color-mix(in srgb, var(--amber) 32%, var(--line));
+  border-style: solid;
+  opacity: 1;
+}
+
+.goal-card.is-achievement .goal-title {
+  color: var(--ink);
+}
+
 .goal-head {
   display: flex;
   align-items: flex-start;
@@ -515,6 +526,11 @@ button {
 .tag-done {
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+.tag-achievement {
+  color: var(--amber);
+  background: var(--amber-soft);
 }
 
 .completed-icon {
@@ -1279,6 +1295,11 @@ button {
   margin-bottom: 2px;
 }
 
+#retentionDays {
+  width: 100%;
+  margin-top: 6px;
+}
+
 .segmented {
   display: flex;
   gap: 2px;
@@ -1614,4 +1635,12 @@ button {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 10px;
+}
+
+.completion-copy {
+  margin: 2px 0 10px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.65;
 }

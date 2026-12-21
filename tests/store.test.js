@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -231,4 +231,175 @@ test('advice and notes live on the goal card with kinds, versions and undo', asy
   // Undo after the UI-added note rolled the counter back with the rest of the snapshot.
   assert.equal(saved.counters.note, 2);
   assert.ok(saved.history.some(entry => entry.action === 'note.add'));
+});
+
+test('v0.3 files load in place: retention defaults, completed time is backfilled, and favorites protect a goal', async t => {
+  const { store, file } = await fixture(t);
+  const at = new Date(Date.now() - 200 * 86400000).toISOString();
+  const legacy = {
+    format: 1, revision: 2, updatedAt: at, binding: { sessionId: 'old-session', boundAt: at },
+    counters: { goal: 1, step: 1, note: 0 },
+    goals: [{
+      id: 'g1', horizon: 'short', title: '旧版本已经完成的目标', why: '', targetDate: null, status: 'done', version: 1,
+      createdAt: at, updatedAt: at, notes: [], steps: [{ id: 's1', title: '旧步骤', done: true, note: '', createdAt: at, updatedAt: at, completedAt: at }],
+    }],
+    focus: { goalId: null, stepId: null, note: '' }, history: [], undoStack: [],
+  };
+  await writeFile(file, JSON.stringify(legacy), 'utf8');
+
+  const loaded = await store.summary('old-session');
+  assert.equal(loaded.settings.completedRetentionDays, 90);
+  assert.deepEqual(loaded.cleanup, { lastRunAt: null, lastRemovedCount: 0, lastRemovedTitles: [] });
+  assert.equal(loaded.goals[0].favorite, false);
+  assert.equal(loaded.goals[0].completedAt, at);
+  assert.equal(loaded.stats.completedGoals, 1);
+  assert.equal(loaded.stats.achievementGoals, 0);
+
+  const favorite = await store.mutateTool('old-session', 'goal.update', { goalId: 'g1', expectedVersion: 1, favorite: true });
+  assert.equal(favorite.goals[0].favorite, true);
+  assert.ok(favorite.goals[0].favoritedAt);
+  assert.equal(favorite.stats.achievementGoals, 1);
+  const protectedRun = await store.pruneCompleted({ now: new Date().toISOString(), trigger: 'test' });
+  assert.equal(protectedRun.removedCount, 0);
+  assert.equal(protectedRun.changed, false);
+  assert.equal((await store.summary()).goals.length, 1);
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(saved.format, 1);
+  assert.equal(saved.goals[0].favorite, true);
+});
+
+test('completion time and favorites follow the goal state, and only done goals can be favorited', async t => {
+  const { store } = await fixture(t);
+  await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '先完成这个目标', steps: ['做事'] });
+  await rejectsWith(store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: 1, favorite: true }), /只能把已完成的目标收藏/);
+  const done = await store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: 1, status: 'done' });
+  assert.ok(done.goals[0].completedAt);
+  const favorited = await store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: 2, favorite: true });
+  assert.equal(favorited.goals[0].favorite, true);
+  assert.ok(favorited.goals[0].favoritedAt);
+  const restored = await store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: 3, status: 'active' });
+  assert.equal(restored.goals[0].completedAt, null);
+  assert.equal(restored.goals[0].favorite, false);
+  assert.equal(restored.goals[0].favoritedAt, null);
+});
+
+test('retention cleanup removes only expired ordinary completions, keeps favorites, logs, backs up and undoes', async t => {
+  const { store, dir } = await fixture(t);
+  for (const title of ['会自动清理的旧条目', '收藏的旧成就', '最近完成的条目']) {
+    await store.mutateTool('s1', 'goal.add', { horizon: 'short', title, steps: ['完成它'] });
+  }
+  for (const id of ['g1', 'g2', 'g3']) {
+    const [goal] = (await store.summary('s1')).goals.filter(item => item.id === id);
+    await store.mutateTool('s1', 'goal.update', { goalId: id, expectedVersion: goal.version, status: 'done' });
+  }
+  await store.mutateTool('s1', 'goal.update', { goalId: 'g2', expectedVersion: 2, favorite: true });
+  const data = await store.load();
+  const nowMs = Date.now();
+  const old = new Date(nowMs - 120 * 86400000).toISOString();
+  const recent = new Date(nowMs - 20 * 86400000).toISOString();
+  Object.assign(data.goals[0], { completedAt: old, updatedAt: old });
+  Object.assign(data.goals[1], { completedAt: old, updatedAt: old, favoritedAt: old });
+  Object.assign(data.goals[2], { completedAt: recent, updatedAt: recent });
+  data.focus = { goalId: 'g1', stepId: 's1', note: '一个过期的重点' };
+  await store.save(data);
+
+  const first = await store.pruneCompleted({ trigger: 'unit-test' });
+  assert.equal(first.changed, true);
+  assert.equal(first.removedCount, 1);
+  assert.deepEqual(first.removed.map(item => item.title), ['会自动清理的旧条目']);
+  assert.equal(first.retentionDays, 90);
+  const after = await store.summary('s1');
+  assert.deepEqual(after.goals.map(item => item.id).sort(), ['g2', 'g3']);
+  assert.equal(after.goals.find(item => item.id === 'g2').favorite, true);
+  assert.equal(after.goals.find(item => item.id === 'g3').favorite, false);
+  assert.equal(after.focus.goalId, null);
+  assert.equal(after.cleanup.lastRemovedCount, 1);
+  assert.equal(after.cleanup.lastRunAt, first.at);
+  assert.deepEqual(after.cleanup.lastRemovedTitles, ['会自动清理的旧条目']);
+  const uiAfter = await store.viewForUi();
+  assert.ok(uiAfter.recentHistory.some(entry => entry.action === 'cleanup.auto'));
+  assert.ok(JSON.parse(await readFile(join(dir, 'plan.cleanup-backup.json'), 'utf8')).goals.some(item => item.id === 'g1'));
+
+  const second = await store.pruneCompleted({ trigger: 'unit-test' });
+  assert.equal(second.changed, false);
+  assert.equal(second.removedCount, 0);
+  const undone = await store.undo('ui');
+  assert.deepEqual(undone.goals.map(item => item.id).sort(), ['g1', 'g2', 'g3']);
+  assert.equal(undone.focus.goalId, 'g1');
+});
+
+test('retention setting accepts only 0 or 7–3650 days, can disable cleanup, and an immediate setting change cleans and undoes', async t => {
+  const { store } = await fixture(t);
+  await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '普通的旧事项', steps: ['完成'] });
+  await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '永久的成就', steps: ['完成'] });
+  await store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: 1, status: 'done' });
+  await store.mutateTool('s1', 'goal.update', { goalId: 'g2', expectedVersion: 1, status: 'done' });
+  await store.mutateTool('s1', 'goal.update', { goalId: 'g2', expectedVersion: 2, favorite: true });
+  const data = await store.load();
+  const old = new Date(Date.now() - 50 * 86400000).toISOString();
+  for (const goal of data.goals) { goal.completedAt = old; goal.updatedAt = old; goal.favoritedAt = goal.favorite ? old : null; }
+  await store.save(data);
+
+  for (const bad of [-1, 3, 6, 3651, 8.5]) {
+    await rejectsWith(store.mutateTool('s1', 'settings.update', { retentionDays: bad }), /保留天数/);
+  }
+  const never = await store.mutateTool('s1', 'settings.update', { retentionDays: 0 });
+  assert.equal(never.settings.completedRetentionDays, 0);
+  assert.equal(never.result.removed.length, 0);
+  assert.equal(never.goals.length, 2);
+  assert.equal((await store.pruneCompleted()).removedCount, 0);
+
+  const short = await store.mutateTool('s1', 'settings.update', { retentionDays: 30 });
+  assert.equal(short.settings.completedRetentionDays, 30);
+  assert.deepEqual(short.result.removed.map(item => item.title), ['普通的旧事项']);
+  assert.deepEqual(short.goals.map(item => item.id), ['g2']);
+  assert.equal(short.goals[0].favorite, true);
+  const undone = await store.undo('s1');
+  assert.equal(undone.settings.completedRetentionDays, 0);
+  assert.deepEqual(undone.goals.map(item => item.id).sort(), ['g1', 'g2']);
+});
+
+test('completion snooze needs every step done, survives ticks and title edits, and resets when steps are added', async t => {
+  const { store } = await fixture(t);
+  await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '一次完成的小项目', steps: ['准备', '执行'] });
+  await store.mutateTool('s1', 'step.update', { goalId: 'g1', stepId: 's1', expectedVersion: 1, done: true });
+  await store.mutateTool('s1', 'step.update', { goalId: 'g1', stepId: 's2', expectedVersion: 2, done: true });
+  let summary = await store.summary('s1');
+  assert.equal(summary.goals[0].version, 3);
+  assert.equal(summary.goals[0].completionPromptDismissedFor, '');
+
+  const dismissed = await store.mutateUi('completion.dismiss', { goalId: 'g1', expectedVersion: 3 });
+  assert.equal(dismissed.dismissed.signature, 's1|s2');
+  summary = await store.summary('s1');
+  assert.equal(summary.goals[0].completionPromptDismissedFor, 's1|s2');
+  assert.equal(summary.goals[0].status, 'active');
+  assert.equal(summary.goals[0].version, 4);
+
+  await store.mutateUi('step.update', { goalId: 'g1', stepId: 's1', expectedVersion: 4, done: false });
+  await store.mutateUi('step.update', { goalId: 'g1', stepId: 's1', expectedVersion: 5, done: true });
+  summary = await store.summary('s1');
+  assert.equal(summary.goals[0].completionPromptDismissedFor, 's1|s2');
+  const repeat = await store.mutateUi('completion.dismiss', { goalId: 'g1', expectedVersion: 6 });
+  assert.equal(repeat.dismissed.version, 6, 'an already remembered snooze does not bump the version again');
+
+  await store.mutateUi('step.add', { goalId: 'g1', title: '补一个验收小步骤', expectedVersion: 6 });
+  await rejectsWith(store.mutateUi('completion.dismiss', { goalId: 'g1', expectedVersion: 7 }), /还没有勾完全部步骤/);
+  await store.mutateUi('step.update', { goalId: 'g1', stepId: 's3', expectedVersion: 7, done: true });
+  const dismissedAgain = await store.mutateUi('completion.dismiss', { goalId: 'g1', expectedVersion: 8 });
+  assert.equal(dismissedAgain.dismissed.signature, 's1|s2|s3');
+  summary = await store.summary('s1');
+  assert.equal(summary.goals[0].completionPromptDismissedFor, 's1|s2|s3');
+  assert.equal(summary.goals[0].version, 9);
+
+  await store.mutateUi('goal.update', { goalId: 'g1', expectedVersion: 9, title: '只是改了标题' });
+  const unchanged = await store.mutateUi('completion.dismiss', { goalId: 'g1', expectedVersion: 10 });
+  assert.equal(unchanged.dismissed.signature, 's1|s2|s3');
+  assert.equal(unchanged.dismissed.version, 10);
+
+  await store.mutateUi('goal.update', { goalId: 'g1', expectedVersion: 10, status: 'done' });
+  summary = await store.summary('s1');
+  assert.equal(summary.goals[0].completionPromptDismissedFor, '');
+  await store.mutateUi('goal.update', { goalId: 'g1', expectedVersion: 11, status: 'active' });
+  summary = await store.summary('s1');
+  assert.equal(summary.goals[0].completionPromptDismissedFor, '');
 });

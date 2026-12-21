@@ -131,6 +131,9 @@ async function main() {
   await waitFor(`!!document.querySelector('.board-toolbar') && document.querySelectorAll('.goal-card').length >= 2`, 'initial board');
   assert((await evaluate(`document.querySelectorAll('button[data-action="section-toggle"]').length`)) >= 3, 'short, long and completed sections render collapse controls');
   assert(await evaluate(`!document.querySelector('section[data-section="done"] .section-body')`), 'completed section starts collapsed');
+  const sectionTitles = await evaluate(`[...document.querySelectorAll('.section-title')].map(node => node.textContent)`);
+  assert(sectionTitles.includes('短期') && sectionTitles.includes('长期') && sectionTitles.includes('已完成'), 'sections use the shorter labels: 短期 / 长期 / 已完成');
+  assert(!sectionTitles.some(title => /短期目标|长期目标|已完成目标/.test(title)), 'old verbose section labels are gone');
 
   // 0. The DSH host can connect or disconnect while the widget is already open.
   const now = new Date().toISOString();
@@ -149,6 +152,15 @@ async function main() {
   // 1. Create a goal through the widget itself.
   await click('[data-action="new-goal"]');
   await waitFor(`!!document.getElementById('goalForm')`, 'new goal dialog');
+  for (const [selector, label] of [
+    ['select[name="horizon"]', 'horizon select'],
+    ['select[name="status"]', 'status select'],
+    ['input[name="targetDate"]', 'target date field'],
+  ]) {
+    await click(selector);
+    await wait(180);
+    assert(await evaluate(`!!document.getElementById('goalForm') && !!document.querySelector('.modal-sheet')`), `clicking the ${label} keeps the new-goal dialog open`);
+  }
   await wait(220);
   await screenshot('ui-02-new-goal.png');
   await submit('goalForm', { title: '周末整理书桌', horizon: 'short', status: 'active', targetDate: '2026-12-28', why: '给下周腾出清爽的工作区' });
@@ -181,6 +193,9 @@ async function main() {
   // 3. Edit the goal, make it the focus, and undo that focus change.
   await click(`article[data-goal="${goal.id}"] [data-action="goal-edit"]`);
   await waitFor(`!!document.getElementById('goalForm')`, 'edit goal dialog');
+  await click('select[name="status"]');
+  await wait(180);
+  assert(await evaluate(`!!document.getElementById('goalForm') && !!document.querySelector('.modal-sheet')`), 'clicking a select keeps the edit-goal dialog open');
   await submit('goalForm', { title: '周末整理书桌和抽屉', horizon: 'long', status: 'active', targetDate: '2027-01-03', why: '给下周腾出清爽的工作区，顺便整理常用物品。' });
   await waitFor(`document.querySelector('article[data-goal="${goal.id}"] .goal-title')?.textContent === '周末整理书桌和抽屉'`, 'edited goal');
   assert(currentPlan().goals.find(item => item.id === goal.id).horizon === 'long', 'goal edit persists (including horizon)');
@@ -250,6 +265,18 @@ async function main() {
   for (let attempt = 0; attempt < 40 && currentState().accent !== '#aa3366'; attempt += 1) await wait(100);
   assert(currentState().accent === '#aa3366', 'custom system colour is saved');
   await screenshot('ui-05-appearance-dark.png');
+  const originalRetention = currentPlan().settings.completedRetentionDays;
+  await click('#retentionDays');
+  await wait(160);
+  assert(await evaluate(`!!document.getElementById('retentionDays') && !!document.querySelector('.modal-sheet')`), 'clicking the retention select keeps the appearance dialog open');
+  await evaluate(`(() => { const select = document.getElementById('retentionDays'); select.value = '30'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  for (let attempt = 0; attempt < 40 && currentPlan().settings.completedRetentionDays !== 30; attempt += 1) await wait(100);
+  assert(currentPlan().settings.completedRetentionDays === 30, 'the completed-retention setting is saved from the widget');
+  await wait(200);
+  await screenshot('ui-05b-retention.png');
+  await evaluate(`(() => { const select = document.getElementById('retentionDays'); select.value = ${JSON.stringify(String(originalRetention))}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  for (let attempt = 0; attempt < 40 && currentPlan().settings.completedRetentionDays !== originalRetention; attempt += 1) await wait(100);
+  assert(currentPlan().settings.completedRetentionDays === originalRetention, 'the completed-retention setting can be restored');
   await click('[data-action="appearance-theme"][data-value="system"]');
   for (let attempt = 0; attempt < 40 && currentState().theme !== 'system'; attempt += 1) await wait(100);
   await click('[data-action="appearance-accent"][data-value=""]');
@@ -258,7 +285,30 @@ async function main() {
   await waitFor(`!document.querySelector('.modal-sheet')`, 'appearance dialog closed');
   await screenshot('ui-06-board-after-appearance.png');
 
-  // 5. Complete the new goal, expand the completed section to all rows, restore it.
+  // 5. Ticking the last step asks whether the goal is complete. "Not yet"
+  //    keeps it active and snoozes the question until the step set changes.
+  await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
+  await waitFor(`!!document.querySelector('.completion-copy') && !!document.querySelector('[data-action="completion-not-yet"]')`, 'completion question after checking the last step');
+  await wait(320);
+  await screenshot('ui-07-completion-ask.png');
+  assert(currentPlan().goals.find(item => item.id === goal.id).status === 'active', 'checking all steps does not silently complete the goal');
+  await click('[data-action="completion-not-yet"]');
+  await waitFor(`!document.querySelector('.modal-sheet')`, 'completion question dismissed with not yet');
+  let current = currentPlan().goals.find(item => item.id === goal.id);
+  assert(current.status === 'active' && current.steps.every(step => step.done), 'not yet keeps the goal active with every step ticked');
+  assert(current.completionPromptDismissedFor === current.steps.map(step => step.id).sort().join('|'), 'not yet remembers the current step set');
+  await screenshot('ui-07b-snoozed.png');
+
+  await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
+  for (let attempt = 0; attempt < 40 && currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done; attempt += 1) await wait(100);
+  assert(currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done === false, 'the last step can be unchecked again');
+  await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
+  for (let attempt = 0; attempt < 40 && !currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done; attempt += 1) await wait(100);
+  await wait(450);
+  assert(await evaluate(`!document.querySelector('.completion-copy')`), 'ticking the same steps again does not ask twice');
+  assert(currentPlan().goals.find(item => item.id === goal.id).status === 'active', 'the snoozed goal remains active until the user marks it complete');
+
+  // 5b. The manual completion button still works; expand history, try an achievement, restore.
   await click(`article[data-goal="${goal.id}"] [data-action="goal-done"]`);
   for (let attempt = 0; attempt < 50 && currentPlan().goals.find(item => item.id === goal.id).status !== 'done'; attempt += 1) await wait(100);
   assert(currentPlan().goals.find(item => item.id === goal.id).status === 'done', 'marking a goal complete is saved');
@@ -266,10 +316,24 @@ async function main() {
   await waitFor(`document.querySelectorAll('section[data-section="done"] .goal-card').length === 3 && !!document.querySelector('[data-action="section-more"][data-section="done"]')`, 'completed section limited to three');
   await screenshot('ui-07-completed-preview.png');
   await click('[data-action="section-more"][data-section="done"]');
-  await waitFor(`document.querySelectorAll('section[data-section="done"] .goal-card').length >= 5`, 'all completed goals expanded');
+  await waitFor(`document.querySelectorAll('section[data-section="done"] .goal-card').length === 5`, 'all completed goals expanded');
   await evaluate(`document.querySelector('section[data-section="done"]').scrollIntoView({ block: 'start' })`);
   await wait(300);
   await screenshot('ui-08-all-completed.png');
+  await click(`article[data-goal="${goal.id}"] [data-action="goal-favorite"]`);
+  for (let attempt = 0; attempt < 40 && !currentPlan().goals.find(item => item.id === goal.id).favorite; attempt += 1) await wait(100);
+  assert(currentPlan().goals.find(item => item.id === goal.id).favorite === true, 'a completed goal can be kept as an achievement');
+  await waitFor(`!!document.querySelector('section[data-section="achievements"]')`, 'achievements section appears');
+  assert(await evaluate(`!document.querySelector('section[data-section="achievements"] .section-body')`), 'achievements section starts collapsed');
+  await click('button[data-action="section-toggle"][data-section="achievements"]');
+  await waitFor(`!!document.querySelector('section[data-section="achievements"] article[data-goal="${goal.id}"]')`, 'achievement card after expanding');
+  await evaluate(`document.querySelector('section[data-section="achievements"]').scrollIntoView({ block: 'start' })`);
+  await wait(300);
+  await screenshot('ui-08-achievements.png');
+  await click(`section[data-section="achievements"] article[data-goal="${goal.id}"] [data-action="goal-favorite"]`);
+  for (let attempt = 0; attempt < 40 && currentPlan().goals.find(item => item.id === goal.id).favorite; attempt += 1) await wait(100);
+  assert(currentPlan().goals.find(item => item.id === goal.id).favorite === false, 'an achievement can return to normal completed records');
+  await waitFor(`!document.querySelector('section[data-section="achievements"]') && document.querySelectorAll('section[data-section="done"] .goal-card').length === 5`, 'unfavorited goal returns to completed list');
   await click(`article[data-goal="${goal.id}"] [data-action="goal-restore"]`);
   await waitFor(`!!document.querySelector('article[data-goal="${goal.id}"] [data-action="goal-done"]')`, 'restored goal');
   assert(currentPlan().goals.find(item => item.id === goal.id).status === 'active', 'a completed goal can be restored');
@@ -292,6 +356,20 @@ async function main() {
   await click('.board-toolbar [data-action="undo"]');
   await waitFor(`!!document.querySelector('button[data-action="step-edit"][data-step="${secondStep.id}"]')`, 'deleted step restored by undo');
   assert(currentPlan().goals.find(item => item.id === goal.id).steps.length === 2, 'undo restores a deleted step');
+
+  // 8. With the restored, active goal, ticking the last step again and choosing
+  //    "completed" moves it into the completed list.
+  await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
+  for (let attempt = 0; attempt < 40 && currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done; attempt += 1) await wait(100);
+  await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
+  for (let attempt = 0; attempt < 40 && !currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done; attempt += 1) await wait(100);
+  await waitFor(`!!document.querySelector('.completion-copy')`, 'completion question after restoring the goal and checking all steps again');
+  await wait(320);
+  await screenshot('ui-09-completion-confirm.png');
+  await click('[data-action="completion-confirm"]');
+  await waitFor(`!document.querySelector('.completion-copy')`, 'completion question closed after confirming');
+  for (let attempt = 0; attempt < 40 && currentPlan().goals.find(item => item.id === goal.id).status !== 'done'; attempt += 1) await wait(100);
+  assert(currentPlan().goals.find(item => item.id === goal.id).status === 'done', 'choosing completed moves the goal into completed');
 
   console.log('ALL UI CHECKS PASSED');
 }

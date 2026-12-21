@@ -75,15 +75,16 @@ window.__ModuleLoader__.load({
       }, children);
     }
 
-    function GoalCard({ goal, completed }) {
+    function GoalCard({ goal, completed, onToggleFavorite, busy }) {
       const total = goal.steps.length;
       const done = goal.steps.filter(step => step.done).length;
       const ratio = total === 0 ? 0 : Math.round((done / total) * 100);
+      const achieved = completed && goal.favorite === true;
       return h('div', { style: cardStyle({ marginBottom: 10, opacity: goal.status === 'paused' ? 0.72 : 1 }) },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 } },
-          h('div', { style: { fontSize: 14.5, fontWeight: 650, lineHeight: 1.5, color: completed ? C.muted : C.text } }, goal.title),
+          h('div', { style: { fontSize: 14.5, fontWeight: 650, lineHeight: 1.5, color: completed && !achieved ? C.muted : C.text } }, goal.title),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 5, flexShrink: 0 } },
-            completed ? h(SmallTag, { color: C.accent }, '已完成') : null,
+            achieved ? h(SmallTag, { color: C.accent }, '成就') : completed ? h(SmallTag, { color: C.accent }, '已完成') : null,
             goal.status === 'paused' ? h(SmallTag, null, '已暂停') : null,
             goal.targetDate ? h(SmallTag, { color: C.accent }, `截止 ${goal.targetDate}`) : null)),
         goal.why && !completed ? h('p', { style: { margin: '5px 0 0', fontSize: 12.5, lineHeight: 1.65, color: C.muted } }, goal.why) : null,
@@ -91,6 +92,9 @@ window.__ModuleLoader__.load({
           h('div', { style: { flex: 1, height: 4, borderRadius: 99, background: C.hover, overflow: 'hidden' } },
             h('div', { style: { width: `${completed ? 100 : ratio}%`, height: '100%', borderRadius: 99, background: C.accent } })),
           h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, completed ? '目标已收尾' : `${done}/${total}`)),
+        completed ? h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 9 } },
+          h('span', { style: { fontSize: 11.5, color: C.muted } }, achieved ? '已收藏为成就 · 不会被自动清理' : '超过保留期会自动清理，可收藏长期保留'),
+          h('button', { type: 'button', disabled: Boolean(busy), onClick: () => onToggleFavorite && onToggleFavorite(goal), style: buttonStyle(!achieved, Boolean(busy)) }, achieved ? '取消收藏' : '收藏为成就')) : null,
         completed ? null : h('div', { style: { marginTop: 8 } },
           total === 0 ? h('div', { style: { fontSize: 12, color: C.muted } }, '还没拆步骤，可以先从目标本身开始。') :
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
@@ -105,13 +109,13 @@ window.__ModuleLoader__.load({
                 step.note ? h('div', { style: { marginTop: 1, fontSize: 11.5, lineHeight: 1.55, color: C.muted } }, step.note) : null))))));
     }
 
-    function Section({ title, goals, completed }) {
+    function Section({ title, goals, completed, onToggleFavorite, busy }) {
       if (!goals || goals.length === 0) return null;
       return h('section', { style: { marginTop: 22 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, marginBottom: 9 } },
           h('h2', { style: { margin: 0, fontSize: 12, fontWeight: 650, letterSpacing: '0.08em', color: C.muted } }, title),
           h('span', { style: { fontSize: 11, color: C.muted, background: C.hover, borderRadius: 99, padding: '1px 7px' } }, String(goals.length))),
-        goals.map(goal => h(GoalCard, { key: goal.id, goal, completed })));
+        goals.map(goal => h(GoalCard, { key: goal.id, goal, completed, onToggleFavorite, busy })));
     }
 
     function Onboarding() {
@@ -176,6 +180,11 @@ window.__ModuleLoader__.load({
       const shortGoals = activeGoals.filter(goal => goal.horizon === 'short');
       const longGoals = activeGoals.filter(goal => goal.horizon === 'long');
       const doneGoals = state.goals.filter(goal => goal.status === 'done');
+      const achievements = doneGoals.filter(goal => goal.favorite === true);
+      const completedGoals = doneGoals.filter(goal => goal.favorite !== true);
+      const droppedGoals = state.goals.filter(goal => goal.status === 'dropped');
+      const retentionDays = state.settings && Number.isFinite(state.settings.completedRetentionDays) ? state.settings.completedRetentionDays : 90;
+      const toggleFavorite = goal => run('/action', { action: 'goal.update', goalId: goal.id, expectedVersion: goal.version, favorite: goal.favorite !== true }, 'favorite-' + goal.id);
       const widget = state.widget || { settings: {}, running: false, supported: true };
       const bound = Boolean(state.binding && state.binding.sessionId);
       const hasAnyGoal = state.goals.length > 0;
@@ -222,6 +231,15 @@ window.__ModuleLoader__.load({
                 '登录 Windows 时自动启动挂件')),
             h('div', { style: { marginTop: 7, fontSize: 11.5, lineHeight: 1.65, color: C.muted } },
               '挂件是独立的桌面进程，读取同一份本地规划数据；即使 DSH 窗口或进程退出，它也会继续显示。右键任务栏图标或点挂件右上角的 × 可关闭。'),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8, fontSize: 12, color: C.muted } },
+              h('span', null, '普通已完成目标保留'),
+              h('select', {
+                value: String(retentionDays), disabled: Boolean(busy),
+                onChange: event => run('/action', { action: 'settings.update', retentionDays: Number(event.target.value) }, 'retention'),
+                style: { padding: '4px 8px', borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.text, fontFamily: 'inherit', fontSize: 12 },
+              }, [[30, '30 天'], [90, '90 天'], [180, '180 天'], [365, '365 天'], [0, '永不自动清理']].map(([value, label]) => h('option', { key: value, value: String(value) }, label))),
+              h('span', null, retentionDays === 0 ? '· 当前永不自动清理' : `· 超过 ${retentionDays} 天自动清理`),
+              h('span', null, '· 成就不会自动清理')),
             widget.lastError ? h('div', { style: { marginTop: 7, fontSize: 12, color: C.danger } }, `上次启动提示：${widget.lastError}`) : null,
             bound ? h('div', { style: { marginTop: 8, fontSize: 11.5, color: C.muted, lineHeight: 1.6 } },
               `主规划对话：${state.binding.sessionId.slice(0, 8)}…（其他对话只能读取，不能写入；要更换请在新对话里明确让我“以后就在这里规划”）`) : null),
@@ -246,9 +264,11 @@ window.__ModuleLoader__.load({
           hasAnyGoal ? null : !bound ? null : h('div', { style: cardStyle({ marginTop: 18, textAlign: 'center', color: C.muted, fontSize: 13, lineHeight: 1.7 }) },
             '还没有记录任何目标。去主规划对话里说说你最近想做什么、已经完成了什么吧。'),
 
-          h(Section, { title: '短期目标', goals: shortGoals }),
-          h(Section, { title: '长期目标', goals: longGoals }),
-          h(Section, { title: '已完成', goals: doneGoals, completed: true }),
+          h(Section, { title: '短期', goals: shortGoals }),
+          h(Section, { title: '长期', goals: longGoals }),
+          h(Section, { title: '已完成', goals: completedGoals, completed: true, onToggleFavorite: toggleFavorite, busy: Boolean(busy) }),
+          h(Section, { title: '成就', goals: achievements, completed: true, onToggleFavorite: toggleFavorite, busy: Boolean(busy) }),
+          h(Section, { title: '已放弃', goals: droppedGoals }),
 
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 22, paddingTop: 14, borderTop: `1px solid ${C.border}`, fontSize: 11.5, color: C.muted } },
             h('span', null, '规划整理自对话，不是会话内的临时任务清单。'),

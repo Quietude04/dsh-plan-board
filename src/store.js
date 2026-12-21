@@ -6,10 +6,15 @@ import { deriveNext, progressOf, publicGoal, statsOf, summarize } from './view.j
 export const HORIZONS = ['short', 'long'];
 export const STATUSES = ['active', 'paused', 'done', 'dropped'];
 export const NOTE_KINDS = ['note', 'advice', 'decision'];
-export const MUTATING_ACTIONS = ['goal.add', 'goal.update', 'step.add', 'step.update', 'step.remove', 'focus.set', 'note.add', 'note.update', 'note.remove'];
+export const MUTATING_ACTIONS = ['goal.add', 'goal.update', 'step.add', 'step.update', 'step.remove', 'focus.set', 'note.add', 'note.update', 'note.remove', 'settings.update', 'completion.dismiss'];
+export const DEFAULT_RETENTION_DAYS = 90;
+export const MIN_RETENTION_DAYS = 7;
+export const MAX_RETENTION_DAYS = 3650;
 export const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
 const DEFAULT_FOCUS = () => ({ goalId: null, stepId: null, note: '' });
+const DEFAULT_SETTINGS = () => ({ completedRetentionDays: DEFAULT_RETENTION_DAYS });
+const DEFAULT_CLEANUP = () => ({ lastRunAt: null, lastRemovedCount: 0, lastRemovedTitles: [] });
 const NOTE_LABELS = { note: '备注', advice: '建议', decision: '已确认的决定' };
 export function emptyData() {
   return {
@@ -20,6 +25,8 @@ export function emptyData() {
     counters: { goal: 0, step: 0, note: 0 },
     goals: [],
     focus: DEFAULT_FOCUS(),
+    settings: DEFAULT_SETTINGS(),
+    cleanup: DEFAULT_CLEANUP(),
     history: [],
     undoStack: [],
   };
@@ -74,6 +81,55 @@ function ensureNoteCounter(data) {
   data.counters.note = maximum;
 }
 
+function validRetentionDays(value) {
+  return Number.isSafeInteger(value) && (value === 0 || (value >= MIN_RETENTION_DAYS && value <= MAX_RETENTION_DAYS));
+}
+
+function retentionDays(value) {
+  if (!validRetentionDays(value)) throw fail(`保留天数必须是 0（永不自动清理）或 ${MIN_RETENTION_DAYS}–${MAX_RETENTION_DAYS} 之间的整数。`);
+  return value;
+}
+
+export function completedAtOf(goal) {
+  return goal.completedAt || goal.updatedAt || goal.createdAt || null;
+}
+
+export function isExpiredCompleted(goal, days, nowMs) {
+  if (days === 0 || goal.status !== 'done' || goal.favorite) return false;
+  const stamp = Date.parse(completedAtOf(goal) || '');
+  if (!Number.isFinite(stamp)) return false;
+  return nowMs - stamp > days * 86400000;
+}
+
+/** Changes only when the set of steps changes, so a snooze survives restarts and plain title edits. */
+export function stepsSignature(goal) {
+  return goal.steps.map(step => step.id).sort().join('|');
+}
+
+/** Fill fields added after 0.3 without changing existing values. */
+export function normalizeData(data) {
+  if (!data || typeof data !== 'object') return data;
+  if (!data.settings || typeof data.settings !== 'object') data.settings = DEFAULT_SETTINGS();
+  if (data.settings.completedRetentionDays === undefined) data.settings.completedRetentionDays = DEFAULT_RETENTION_DAYS;
+  if (!data.cleanup || typeof data.cleanup !== 'object') data.cleanup = DEFAULT_CLEANUP();
+  if (data.cleanup.lastRunAt === undefined) data.cleanup.lastRunAt = null;
+  if (data.cleanup.lastRemovedCount === undefined) data.cleanup.lastRemovedCount = 0;
+  if (!Array.isArray(data.cleanup.lastRemovedTitles)) data.cleanup.lastRemovedTitles = [];
+  for (const goal of Array.isArray(data.goals) ? data.goals : []) {
+    if (!goal || typeof goal !== 'object') continue;
+    if (goal.favorite === undefined) goal.favorite = false;
+    if (goal.favorite && goal.favoritedAt === undefined) goal.favoritedAt = goal.updatedAt || goal.createdAt || null;
+    if (!goal.favorite && goal.favoritedAt === undefined) goal.favoritedAt = null;
+    if (goal.status === 'done') {
+      if (!goal.completedAt) goal.completedAt = goal.updatedAt || goal.createdAt || null;
+    } else if (goal.completedAt === undefined) {
+      goal.completedAt = null;
+    }
+    if (typeof goal.completionPromptDismissedFor !== 'string') goal.completionPromptDismissedFor = '';
+  }
+  return data;
+}
+
 function assertValid(data) {
   const invalid = () => fail('规划数据格式无效，已停止写入以保护原数据。', 500);
   if (!data || data.format !== 1 || !Number.isSafeInteger(data.revision) || data.revision < 0) throw invalid();
@@ -82,6 +138,8 @@ function assertValid(data) {
   if (data.counters.note !== undefined && (!Number.isSafeInteger(data.counters.note) || data.counters.note < 0)) throw invalid();
   if (!Array.isArray(data.goals) || !Array.isArray(data.history) || !Array.isArray(data.undoStack)) throw invalid();
   if (!data.focus || !('goalId' in data.focus) || !('stepId' in data.focus) || typeof data.focus.note !== 'string') throw invalid();
+  if (!data.settings || !validRetentionDays(data.settings.completedRetentionDays)) throw invalid();
+  if (!data.cleanup || (data.cleanup.lastRunAt !== null && typeof data.cleanup.lastRunAt !== 'string') || !Number.isSafeInteger(data.cleanup.lastRemovedCount) || data.cleanup.lastRemovedCount < 0 || !Array.isArray(data.cleanup.lastRemovedTitles) || data.cleanup.lastRemovedTitles.some(title => typeof title !== 'string')) throw invalid();
   const goalIds = new Set();
   const stepIds = new Set();
   for (const goal of data.goals) {
@@ -90,6 +148,11 @@ function assertValid(data) {
     if (!HORIZONS.includes(goal.horizon) || !STATUSES.includes(goal.status) || typeof goal.title !== 'string' || typeof goal.why !== 'string' || typeof goal.version !== 'number') throw invalid();
     if (!Array.isArray(goal.steps)) throw invalid();
     if (goal.notes !== undefined && !Array.isArray(goal.notes)) throw invalid();
+    if (goal.favorite !== undefined && typeof goal.favorite !== 'boolean') throw invalid();
+    if (goal.favorite === true && goal.status !== 'done') throw invalid();
+    if (goal.favoritedAt !== undefined && goal.favoritedAt !== null && typeof goal.favoritedAt !== 'string') throw invalid();
+    if (goal.completedAt !== undefined && goal.completedAt !== null && typeof goal.completedAt !== 'string') throw invalid();
+    if (goal.completionPromptDismissedFor !== undefined && typeof goal.completionPromptDismissedFor !== 'string') throw invalid();
     const noteIds = new Set();
     if ((goal.notes || []).length > 30) throw invalid();
     for (const note of goal.notes || []) {
@@ -126,7 +189,7 @@ export class PlanStore {
     } catch {
       throw fail('规划数据不是有效 JSON，已停止写入以保护原文件。', 500);
     }
-    return assertValid(data);
+    return assertValid(normalizeData(data));
   }
 
   async lock() {
@@ -175,14 +238,40 @@ export class PlanStore {
     }
   }
 
+  async writeCleanupBackup(data) {
+    const backup = /plan\.json$/.test(this.file) ? this.file.replace(/plan\.json$/, 'plan.cleanup-backup.json') : `${this.file}.cleanup-backup.json`;
+    const temporary = `${backup}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+      await rename(temporary, backup);
+    } finally {
+      await unlink(temporary).catch(() => {});
+    }
+    return backup;
+  }
+
   pushUndo(data, label, sessionId, now) {
     data.undoStack.push({
       at: now,
       label,
       sessionId,
-      state: clone({ goals: data.goals, focus: data.focus, counters: data.counters }),
+      state: clone({ goals: data.goals, focus: data.focus, counters: data.counters, settings: data.settings }),
     });
     if (data.undoStack.length > 20) data.undoStack.splice(0, data.undoStack.length - 20);
+  }
+
+  removeExpired(data, days, nowMs, now) {
+    const removed = data.goals.filter(goal => isExpiredCompleted(goal, days, nowMs));
+    if (removed.length === 0) return removed;
+    const ids = new Set(removed.map(goal => goal.id));
+    data.goals = data.goals.filter(goal => !ids.has(goal.id));
+    if (data.focus.goalId && ids.has(data.focus.goalId)) data.focus = DEFAULT_FOCUS();
+    data.cleanup = {
+      lastRunAt: now,
+      lastRemovedCount: removed.length,
+      lastRemovedTitles: removed.map(goal => goal.title).slice(0, 12),
+    };
+    return removed;
   }
 
   log(data, action, summary, sessionId, now) {
@@ -235,6 +324,10 @@ export class PlanStore {
           why,
           targetDate,
           status: 'active',
+          favorite: false,
+          favoritedAt: null,
+          completedAt: null,
+          completionPromptDismissedFor: '',
           version: 1,
           createdAt: now,
           updatedAt: now,
@@ -256,21 +349,54 @@ export class PlanStore {
       case 'goal.update': {
         const goal = this.findGoal(data, args.goalId);
         if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先 plan_get 并用最新 version 重试。', 409);
-        const fields = ['title', 'why', 'targetDate', 'horizon', 'status']
+        const fields = ['title', 'why', 'targetDate', 'horizon', 'status', 'favorite']
           .filter(key => Object.hasOwn(args, key) && args[key] !== undefined);
         if (fields.length === 0) throw fail('请至少提供一个要修改的目标字段。');
         if (args.horizon !== undefined && !HORIZONS.includes(args.horizon)) throw fail('horizon 必须是 short 或 long。');
         if (args.status !== undefined && !STATUSES.includes(args.status)) throw fail('status 必须是 active、paused、done 或 dropped。');
+        if (args.favorite !== undefined && typeof args.favorite !== 'boolean') throw fail('favorite 必须是 true 或 false。');
         this.pushUndo(data, `修改目标「${goal.title}」`, sessionId, now);
         if (args.title !== undefined) goal.title = text(args.title, '目标标题', 120);
         if (args.why !== undefined) goal.why = text(args.why, '目标原因', 600, { empty: true });
         if (args.targetDate !== undefined) goal.targetDate = dateValue(args.targetDate);
         if (args.horizon !== undefined) goal.horizon = args.horizon;
-        if (args.status !== undefined) goal.status = args.status;
+        if (args.status !== undefined) {
+          const previousStatus = goal.status;
+          const wasDone = goal.status === 'done';
+          goal.status = args.status;
+          if (goal.status !== previousStatus) goal.completionPromptDismissedFor = '';
+          if (goal.status === 'done' && !wasDone) goal.completedAt = now;
+          if (goal.status !== 'done') {
+            goal.completedAt = null;
+            goal.favorite = false;
+            goal.favoritedAt = null;
+          }
+        }
+        if (args.favorite !== undefined) {
+          if (args.favorite && goal.status !== 'done') throw fail('只能把已完成的目标收藏为成就。');
+          if (args.favorite !== goal.favorite) {
+            goal.favorite = args.favorite;
+            goal.favoritedAt = args.favorite ? now : null;
+          }
+        }
         this.touch(goal, now);
-        const changed = fields.map(key => ({ title: '标题', why: '原因', targetDate: '目标日期', horizon: '期限类型', status: '状态' }[key])).join('、');
+        const changed = fields.map(key => ({ title: '标题', why: '原因', targetDate: '目标日期', horizon: '期限类型', status: '状态', favorite: '成就收藏' }[key])).join('、');
         this.log(data, action, `修改${args.horizon !== undefined ? (goal.horizon === 'short' ? '短期' : '长期') : ''}目标「${goal.title}」（${changed}）`, sessionId, now);
         return { updated: { goalId: goal.id, version: goal.version, goal: publicGoal(goal) }, message: '目标已更新。' };
+      }
+      case 'completion.dismiss': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先刷新后再试。', 409);
+        if (goal.status !== 'active') throw fail('只有进行中的目标需要判断是否已完成。');
+        if (goal.steps.length === 0 || !goal.steps.every(step => step.done)) throw fail('还没有勾完全部步骤，暂时不需要判断目标是否完成。');
+        const signature = stepsSignature(goal);
+        if (goal.completionPromptDismissedFor === signature) {
+          return { dismissed: { goalId: goal.id, version: goal.version, signature }, message: '好的，之后再手动标记完成即可。' };
+        }
+        goal.completionPromptDismissedFor = signature;
+        this.touch(goal, now);
+        this.log(data, action, `暂不把目标「${goal.title}」标记为已完成`, sessionId, now);
+        return { dismissed: { goalId: goal.id, version: goal.version, signature }, message: '好的，之后可以手动标记完成；添加新步骤后会再次提醒。' };
       }
       case 'step.add': {
         const goal = this.findGoal(data, args.goalId);
@@ -413,6 +539,23 @@ export class PlanStore {
         this.log(data, action, `设置下一步：${nextFocus.note || step?.title || goal.title}`, sessionId, now);
         return { focus: data.focus, message: '下一步已更新。' };
       }
+      case 'settings.update': {
+        const days = retentionDays(args.retentionDays);
+        if (days === data.settings.completedRetentionDays) {
+          return { settings: data.settings, cleanup: data.cleanup, removed: [], message: '保留期限没有变化。' };
+        }
+        this.pushUndo(data, days === 0 ? '把已完成保留期限改为永不自动清理' : `把已完成保留期限改为 ${days} 天`, sessionId, now);
+        data.settings.completedRetentionDays = days;
+        this.log(data, action, days === 0 ? '把已完成保留期限改为永不自动清理' : `把已完成保留期限改为 ${days} 天`, sessionId, now);
+        const removed = this.removeExpired(data, days, Date.parse(now), now);
+        if (removed.length) this.log(data, 'cleanup.auto', `按新的保留期限清理 ${removed.length} 个过期已完成条目`, sessionId, now);
+        return {
+          settings: data.settings,
+          cleanup: data.cleanup,
+          removed: removed.map(goal => ({ goalId: goal.id, title: goal.title })),
+          message: removed.length ? `保留期限已更新，并清理了 ${removed.length} 个过期已完成条目。` : '保留期限已更新。',
+        };
+      }
       default:
         throw fail('不支持的规划操作。');
     }
@@ -425,6 +568,7 @@ export class PlanStore {
       const data = await this.load();
       const now = new Date().toISOString();
       const boundNow = this.assertBindingForWrite(data, sessionId);
+      if (action === 'settings.update') await this.writeCleanupBackup(data);
       const result = this.applyAction(data, action, args ?? {}, sessionId, now);
       assertValid(data);
       await this.save(data);
@@ -440,6 +584,7 @@ export class PlanStore {
     try {
       const data = await this.load();
       const now = new Date().toISOString();
+      if (action === 'settings.update') await this.writeCleanupBackup(data);
       const result = this.applyAction(data, action, args ?? {}, 'ui', now);
       assertValid(data);
       await this.save(data);
@@ -480,6 +625,8 @@ export class PlanStore {
       data.goals = entry.state.goals;
       data.focus = entry.state.focus;
       data.counters = entry.state.counters;
+      if (entry.state.settings) data.settings = entry.state.settings;
+      normalizeData(data);
       // Keep revisions monotonic even when versions from the snapshot are restored.
       for (const goal of data.goals) {
         if (!Number.isSafeInteger(goal.version) || goal.version < 1) goal.version = 1;
@@ -509,12 +656,45 @@ export class PlanStore {
       focus: data.focus,
       derivedNext: deriveNext(data),
       stats: statsOf(data),
+      settings: data.settings,
+      cleanup: data.cleanup,
       undoCount: data.undoStack.length,
       recentHistory: data.history.slice(-8).reverse(),
     };
   }
+
+  async pruneCompleted({ now = new Date().toISOString(), trigger = 'manual' } = {}) {
+    const release = await this.lock();
+    try {
+      const data = await this.load();
+      const days = data.settings.completedRetentionDays;
+      const nowMs = Date.parse(now);
+      if (!Number.isFinite(nowMs)) throw fail('清理时间无效。');
+      const candidates = data.goals.filter(goal => isExpiredCompleted(goal, days, nowMs));
+      if (candidates.length === 0) {
+        return { removed: [], removedCount: 0, at: now, trigger, retentionDays: days, cleanup: data.cleanup, changed: false };
+      }
+      await this.writeCleanupBackup(data);
+      this.pushUndo(data, `自动清理 ${candidates.length} 个过期已完成条目`, 'system', now);
+      const removed = this.removeExpired(data, days, nowMs, now);
+      this.log(data, 'cleanup.auto', `自动清理 ${removed.length} 个过期已完成条目（${trigger}）`, 'system', now);
+      assertValid(data);
+      await this.save(data);
+      return {
+        removed: removed.map(goal => ({ goalId: goal.id, title: goal.title, completedAt: completedAtOf(goal) })),
+        removedCount: removed.length,
+        at: now,
+        trigger,
+        retentionDays: days,
+        cleanup: data.cleanup,
+        changed: true,
+      };
+    } finally {
+      await release();
+    }
+  }
 }
 
 export function validateData(data) {
-  return assertValid(data);
+    return assertValid(normalizeData(data));
 }

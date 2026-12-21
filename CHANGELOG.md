@@ -2,6 +2,31 @@
 
 All notable changes to **dsh-plan-board** are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.4.0 - 2026-12-21
+
+### Added
+
+- Configurable retention for ordinary completed goals: 90 days by default, with 30 / 90 / 180 / 365 days or never in the widget and DSH page (the `plan_retention_set` tool accepts 0 or 7–3650 days).
+- Automatic cleanup of expired ordinary completed goals on DSH / widget startup, every 6 hours in the widget, and when retention changes. Cleanup writes `plan.cleanup-backup.json`, adds an undo entry, records `cleanup` metadata and history, and leaves favourited achievements untouched.
+- Achievements: favourite a completed goal with `goal.favorite` / `plan_goal_update(favorite:true)`. Achievements have their own collapsible section, stay out of automatic cleanup, and can be unfavourited back to ordinary completed goals.
+- Completion prompt: ticking the last unfinished step asks whether the goal is complete. "还没" records the current step-set signature so the same steps do not prompt again; adding or removing steps or changing status resets it. Choosing "已完成" moves the goal to Completed. Manual "Mark complete" is still available.
+- `plan_retention_set`, `goal.update` favourite support, `settings.update`, and `completion.dismiss` in the data layer.
+- New unit coverage for completion timestamps, favourites, retention cleanup / undo / backup, retention validation, legacy files, and completion-prompt suppression; 25 Node unit tests in total.
+- Prominent AI attribution: README callout for **DeepSeek-V4.1-Flash (High) in DeepSeek Harness**, plus [AI-ATTRIBUTION.md](AI-ATTRIBUTION.md) with scope, reuse, and citation notes.
+- Expanded real-widget DevTools check for modal dropdown / date controls, completion prompts, retention settings, achievements, the 3-card limit, and section labels.
+
+### Changed
+
+- Section labels shortened to 短期 / 长期 / 已完成 / 已放弃 / 成就; the goal-detail subtitle uses the shortened labels too.
+- The assistant prompt now explicitly asks for independent, practical suggestions and a feasible staged plan; cross-conversation memory is optional background rather than a prerequisite. "只记录，不用建议" still suppresses advice.
+- All sections, including completed history and achievements, show up to 3 cards by default with "展开其余" to reveal the rest.
+- README and English README updated for v0.4.0; old plan files gain new fields in place without migration.
+
+### Fixed
+
+- The new / edit goal modal no longer closes when selecting a horizon, status, or date control inside it.
+- The completion toast no longer covers the completion-prompt dialog.
+
 ## 0.3.0 - 2026-12-21
 
 ### Added

@@ -59,6 +59,7 @@ if (!gotLock) {
   let lastError = null;
   let lastBridgeSignature = null;
   let themeTimer = null;
+  let cleanupTimer = null;
   let quitting = false;
   let storePromise = null;
 
@@ -216,6 +217,21 @@ if (!gotLock) {
     return storePromise;
   }
 
+  async function runCleanup(trigger) {
+    try {
+      const store = await planStore();
+      const result = await store.pruneCompleted({ trigger });
+      if (result.removedCount) {
+        log(`cleanup removed=${result.removedCount} trigger=${trigger} titles=${result.removed.map(item => item.title).join(' | ')}`);
+        pollPlan(true);
+      }
+      return result;
+    } catch (error) {
+      log(`cleanup failed: ${error && error.message || error}`);
+      return null;
+    }
+  }
+
   function settingsSnapshot() {
     return { pinned: settings.pinned, theme: settings.theme, accent: settings.accent || '' };
   }
@@ -324,6 +340,7 @@ if (!gotLock) {
     if (saveTimer) clearTimeout(saveTimer);
     if (pollTimer) clearInterval(pollTimer);
     if (themeTimer) clearInterval(themeTimer);
+    if (cleanupTimer) clearInterval(cleanupTimer);
     if (settings) persistSettings();
     try {
       if (Number(fs.readFileSync(PID_FILE, 'utf8')) === process.pid) fs.unlinkSync(PID_FILE);
@@ -402,6 +419,10 @@ if (!gotLock) {
     createWindow();
     writePid();
     log(`widget started pid=${process.pid} root=${DATA_ROOT}`);
+    // A standalone board must stay tidy even if DSH is never opened.
+    runCleanup('widget-startup');
+    cleanupTimer = setInterval(() => { runCleanup('widget-timer'); }, 6 * 60 * 60 * 1000);
+    cleanupTimer.unref?.();
   }).catch(error => {
     log(`startup failed: ${error && error.stack || error}`);
     app.exit(1);

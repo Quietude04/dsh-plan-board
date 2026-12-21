@@ -111,6 +111,8 @@ export function statsOf(data) {
     longGoals: data.goals.filter(goal => goal.horizon === 'long' && goal.status === 'active').length,
     completedSteps: steps.filter(step => step.done).length,
     totalSteps: steps.length,
+    completedGoals: data.goals.filter(goal => goal.status === 'done' && !goal.favorite).length,
+    achievementGoals: data.goals.filter(goal => goal.status === 'done' && goal.favorite).length,
   };
 }
 
@@ -122,6 +124,10 @@ export function publicGoal(goal) {
     why: goal.why,
     targetDate: goal.targetDate,
     status: goal.status,
+    favorite: goal.favorite === true,
+    favoritedAt: goal.favoritedAt || null,
+    completedAt: goal.completedAt || null,
+    completionPromptDismissedFor: goal.completionPromptDismissedFor || '',
     version: goal.version,
     createdAt: goal.createdAt || null,
     updatedAt: goal.updatedAt || null,
@@ -153,6 +159,8 @@ export function summarize(data, sessionId, extra = {}) {
     focus: data.focus,
     next: deriveNext(data),
     stats: statsOf(data),
+    settings: data.settings,
+    cleanup: data.cleanup,
     goals: data.goals.map(publicGoal),
     undoCount: data.undoStack.length,
     ...extra,

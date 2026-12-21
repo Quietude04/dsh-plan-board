@@ -3,7 +3,7 @@
 
   const bridge = window.planBoard;
   const UI_KEY = 'planboard.ui.v2';
-  const DEFAULT_UI = { collapsed: { short: false, long: false, done: true, dropped: true }, limits: { short: 3, long: 3, done: 3, dropped: 3 }, steps: {} };
+  const DEFAULT_UI = { collapsed: { short: false, long: false, done: true, achievements: true, dropped: true }, limits: { short: 3, long: 3, done: 3, achievements: 3, dropped: 3 }, steps: {} };
   const PRESET_ACCENTS = [
     { name: '松绿', value: '' },
     { name: '海蓝', value: '#2f6b9e' },
@@ -15,6 +15,12 @@
   const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
   const NOTE_LABELS = { advice: '建议', note: '备注', decision: '已确认' };
   const NOTE_KIND_OPTIONS = [['advice', '建议'], ['note', '备注'], ['decision', '已确认的决定']];
+  const RETENTION_OPTIONS = [['30', '30 天'], ['90', '90 天'], ['180', '180 天'], ['365', '365 天'], ['0', '永不自动清理']];
+
+  function isAchievement(goal) { return goal && goal.status === 'done' && goal.favorite === true; }
+  function completedMs(goal) { return Date.parse(goal.completedAt || goal.updatedAt || goal.createdAt || '') || 0; }
+  function stepsSignature(goal) { return (goal?.steps || []).map(step => step.id).sort().join('|'); }
+  function allStepsDone(goal) { return Boolean(goal?.steps?.length) && goal.steps.every(step => step.done); }
 
   function loadUi() {
     try {
@@ -225,9 +231,10 @@
     append(row, counts, el('span', 'summary-progress', `已完成步骤 ${doneSteps}/${allSteps.length}`));
     return row;
   }
-  function buildGoalCard(goal, { completed = false } = {}) {
+  function buildGoalCard(goal, { completed = false, achievement = false } = {}) {
     const isDone = goal.status === 'done';
-    const card = el('article', `goal-card${goal.status === 'paused' ? ' is-paused' : ''}${completed || isDone ? ' is-completed' : ''}`);
+    const achieved = achievement || isAchievement(goal);
+    const card = el('article', `goal-card${goal.status === 'paused' ? ' is-paused' : ''}${completed || isDone ? ' is-completed' : ''}${achieved ? ' is-achievement' : ''}`);
     card.dataset.goal = goal.id;
     const head = el('div', 'goal-head');
     const heading = el('div', 'goal-heading');
@@ -244,7 +251,8 @@
     }
     append(head, heading);
     const tags = el('div', 'goal-tags');
-    if (completed || isDone) { const tag = el('span', 'tag tag-done'); append(tag, icon('completed'), '已完成'); append(tags, tag); }
+    if (achieved) { const tag = el('span', 'tag tag-achievement'); append(tag, icon('completed'), '成就'); append(tags, tag); }
+    else if (completed || isDone) { const tag = el('span', 'tag tag-done'); append(tag, icon('completed'), '已完成'); append(tags, tag); }
     else if (goal.status === 'paused') append(tags, el('span', 'tag tag-paused', '已暂停'));
     else if (goal.status === 'dropped') append(tags, el('span', 'tag tag-paused', '已放弃'));
     const due = shortDate(goal.targetDate);
@@ -286,13 +294,19 @@
       const actions = el('div', 'goal-actions');
       const restore = button('text-btn', goal.status === 'dropped' ? '重新启用' : '恢复进行中'); restore.dataset.action = 'goal-restore'; restore.dataset.goal = goal.id;
       const edit = button('text-btn', '编辑目标'); edit.dataset.action = 'goal-edit'; edit.dataset.goal = goal.id;
-      append(actions, restore, edit); append(card, actions);
+      append(actions, restore);
+      if (isDone) {
+        const favorite = button('text-btn goal-favorite-btn', achieved ? '取消收藏' : '收藏为成就', achieved ? '取消成就收藏，回到普通已完成记录' : '收藏为成就，不会被自动清理');
+        favorite.dataset.action = 'goal-favorite'; favorite.dataset.goal = goal.id;
+        append(actions, favorite);
+      }
+      append(actions, edit); append(card, actions);
     }
     return card;
   }
 
-  function sectionDefaultCollapsed(key) { return key === 'done' || key === 'dropped'; }
-  function buildSection(key, title, goals, { completed = false } = {}) {
+  function sectionDefaultCollapsed(key) { return key === 'done' || key === 'achievements' || key === 'dropped'; }
+  function buildSection(key, title, goals, { completed = false, achievement = false } = {}) {
     if (!goals.length) return null;
     const collapsed = Boolean(state.ui.collapsed[key]);
     const section = el('section', 'section'); section.dataset.section = key;
@@ -302,7 +316,7 @@
     if (!collapsed) {
       const body = el('div', 'section-body');
       const limit = Number.isFinite(state.ui.limits[key]) ? Math.max(3, state.ui.limits[key]) : goals.length;
-      for (const goal of goals.slice(0, limit)) append(body, buildGoalCard(goal, { completed }));
+      for (const goal of goals.slice(0, limit)) append(body, buildGoalCard(goal, { completed, achievement }));
       if (goals.length > limit) { const more = button('more-btn', `展开其余 ${goals.length - limit} 项`); more.dataset.action = 'section-more'; more.dataset.section = key; append(body, more); }
       else if (goals.length > 3 && limit !== 3) { const less = button('more-btn', '收起多余项目'); less.dataset.action = 'section-less'; less.dataset.section = key; append(body, less); }
       append(section, body);
@@ -332,20 +346,23 @@
     if (!plan || typeof plan !== 'object') { append(nodes.content, buildEmpty(false)); return; }
     const allGoals = Array.isArray(plan.goals) ? plan.goals.filter(goal => goal && Array.isArray(goal.steps)) : [];
     const visible = allGoals.filter(goal => goal.status === 'active' || goal.status === 'paused').sort((a, b) => (a.status === 'paused' ? 1 : 0) - (b.status === 'paused' ? 1 : 0));
-    const completed = allGoals.filter(goal => goal.status === 'done').sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const doneGoals = allGoals.filter(goal => goal.status === 'done');
+    const achievements = doneGoals.filter(isAchievement).sort((a, b) => String(b.favoritedAt || b.completedAt || b.updatedAt || '').localeCompare(String(a.favoritedAt || a.completedAt || a.updatedAt || '')));
+    const completed = doneGoals.filter(goal => !isAchievement(goal)).sort((a, b) => completedMs(b) - completedMs(a));
     const dropped = allGoals.filter(goal => goal.status === 'dropped');
-    if (!visible.length && !completed.length && !dropped.length) { append(nodes.content, buildEmpty(allGoals.length > 0)); return; }
+    if (!visible.length && !completed.length && !achievements.length && !dropped.length) { append(nodes.content, buildEmpty(allGoals.length > 0)); return; }
     append(nodes.content, buildHero(plan, visible));
     const bar = buildConnectionBar(); if (bar) append(nodes.content, bar);
     append(nodes.content, buildToolbar());
     if (visible.length) append(nodes.content, buildSummary(visible));
     append(nodes.content,
-      buildSection('short', '短期目标', visible.filter(goal => goal.horizon === 'short')),
-      buildSection('long', '长期目标', visible.filter(goal => goal.horizon === 'long')),
-      buildSection('done', '已完成目标', completed, { completed: true }),
+      buildSection('short', '短期', visible.filter(goal => goal.horizon === 'short')),
+      buildSection('long', '长期', visible.filter(goal => goal.horizon === 'long')),
+      buildSection('done', '已完成', completed, { completed: true }),
+      buildSection('achievements', '成就', achievements, { completed: true, achievement: true }),
       buildSection('dropped', '已放弃', dropped),
     );
-    if (completed.length) append(nodes.content, el('p', 'end-note', `共已完成 ${completed.length} 个目标 · 在「已完成目标」里展开查看全部`));
+    if (completed.length || achievements.length) append(nodes.content, el('p', 'end-note', `已完成 ${completed.length} 个 · 成就 ${achievements.length} 个 · 展开对应分组查看全部`));
   }
 
   function renderChrome() {
@@ -405,6 +422,16 @@
       showToast('已撤销上一步修改');
     } finally { state.busy = false; }
   }
+  function askCompletionIfNeeded(goalId, becameDone = true) {
+    if (!becameDone) return;
+    const goal = (state.plan?.goals || []).find(item => item.id === goalId);
+    if (!goal || goal.status !== 'active' || !allStepsDone(goal)) return;
+    if ((goal.completionPromptDismissedFor || '') === stepsSignature(goal)) return;
+    if (showToast.timer) clearTimeout(showToast.timer);
+    state.toast = null; renderToast();
+    state.modal = { type: 'completion', goalId };
+    renderModal();
+  }
 
   function field(labelText, control, hint) {
     const wrap = el('label', 'field'); append(wrap, el('span', 'field-label', labelText), control); if (hint) append(wrap, el('span', 'field-hint', hint)); return wrap;
@@ -415,7 +442,7 @@
   }
   function selectControl(name, options, value) {
     const select = el('select', 'input'); select.name = name;
-    for (const [val, label] of options) { const opt = el('option', '', label); opt.value = val; if (val === value) opt.selected = true; append(select, opt); }
+    for (const [val, label] of options) { const opt = el('option', '', label); opt.value = val; if (String(val) === String(value)) opt.selected = true; append(select, opt); }
     return select;
   }
 
@@ -424,13 +451,13 @@
     const modal = state.modal;
     if (!modal) { nodes.modalRoot.classList.remove('is-open'); return; }
     nodes.modalRoot.classList.add('is-open');
-    const backdrop = el('div', 'modal-backdrop'); backdrop.dataset.action = 'modal-backdrop';
+    const backdrop = el('div', 'modal-backdrop');
     const sheet = el('div', 'modal-sheet'); sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-modal', 'true');
     backdrop.append(sheet); nodes.modalRoot.append(backdrop);
     const plan = state.plan;
     const goals = plan && Array.isArray(plan.goals) ? plan.goals : [];
     if (modal.type === 'appearance') {
-      append(sheet, modalHeader('外观', '主题与系统强调色只保存在这台电脑，立即生效。'));
+      append(sheet, modalHeader('外观', '主题、系统强调色和已完成保留只保存在这台电脑，立即生效。'));
       const body = el('div', 'modal-body');
       const themeRow = el('div', 'appearance-row'); append(themeRow, el('div', 'field-label', '主题'));
       const seg = el('div', 'segmented');
@@ -444,18 +471,37 @@
       const color = el('input'); color.type = 'color'; color.id = 'customAccent'; color.value = state.accent || '#2e6e53'; color.setAttribute('aria-label', '自定义系统强调色'); append(custom, color);
       const reset = button('text-btn', '恢复默认'); reset.dataset.action = 'appearance-accent'; reset.dataset.value = '';
       append(accentRow, custom, reset, el('p', 'field-hint', '会改变按钮、进度条、重点卡片与选中状态的颜色。')); append(body, accentRow);
+      const retentionRow = el('div', 'appearance-row'); append(retentionRow, el('div', 'field-label', '已完成保留'));
+      const retentionValue = state.plan?.settings?.completedRetentionDays;
+      const retention = selectControl('retentionDays', RETENTION_OPTIONS, retentionValue === 0 ? '0' : String(retentionValue || 90));
+      retention.id = 'retentionDays';
+      append(retentionRow, retention, el('p', 'field-hint', '超过保留期的普通已完成条目会自动清理；收藏为成就的条目永远不会被清理。')); append(body, retentionRow);
       append(sheet, body);
       const preview = el('div', 'appearance-preview'); append(preview, el('div', 'preview-hero', '现在该做'), el('div', 'preview-bar'), el('p', 'field-hint', '小提示：取消置顶后，挂件会像普通窗口一样被其他窗口盖住。')); append(sheet, preview);
+      return;
+    }
+    if (modal.type === 'completion') {
+      const goal = goals.find(item => item.id === modal.goalId);
+      if (!goal || goal.status !== 'active' || !allStepsDone(goal)) { state.modal = null; renderModal(); return; }
+      append(sheet, modalHeader('这些步骤都完成了', `「${goal.title}」的全部 ${goal.steps.length} 个步骤都已勾选。`));
+      const body = el('div', 'modal-body');
+      append(body, el('p', 'completion-copy', '要把这个目标移入「已完成」吗？'));
+      append(body, el('p', 'field-hint', '选「还没」后，只要步骤没有增减，就不会再自动询问；你之后仍可手动点「标记完成」。如果添加了新步骤，全部勾完时会再次提醒。'));
+      const foot = el('div', 'modal-actions');
+      const later = button('btn btn-ghost', '还没'); later.dataset.action = 'completion-not-yet'; later.dataset.goal = goal.id;
+      const confirmDone = button('btn btn-primary', '已完成'); confirmDone.dataset.action = 'completion-confirm'; confirmDone.dataset.goal = goal.id;
+      append(foot, later, confirmDone); append(body, foot); append(sheet, body);
       return;
     }
     if (modal.type === 'detail') {
       const goal = goals.find(g => g.id === modal.goalId);
       if (!goal) { state.modal = null; renderModal(); return; }
       const doneSteps = goal.steps.filter(step => step.done).length;
-      append(sheet, modalHeader(goal.title, `${horizonLabel(goal.horizon)}目标 · ${statusLabel(goal.status)} · 已完成 ${doneSteps}/${goal.steps.length} 步`));
+      append(sheet, modalHeader(goal.title, `${horizonLabel(goal.horizon)} · ${isAchievement(goal) ? '成就' : statusLabel(goal.status)} · 已完成 ${doneSteps}/${goal.steps.length} 步`));
       const body = el('div', 'modal-body detail-body');
       if (goal.why) append(body, el('p', 'detail-why', goal.why));
       if (goal.targetDate) append(body, el('p', 'detail-meta', `目标日期：${goal.targetDate}`));
+      if (goal.completedAt) append(body, el('p', 'detail-meta', `完成时间：${formatTime(goal.completedAt)}`));
       if (goal.steps.length) {
         const steps = el('ol', 'detail-steps');
         for (const step of goal.steps) {
@@ -506,8 +552,12 @@
       append(addFoot, add); append(addForm, addFoot); append(body, addForm);
       const foot = el('div', 'modal-actions modal-actions-wrap');
       const editGoal = button('btn btn-ghost', '编辑目标'); editGoal.dataset.action = 'detail-edit-goal'; editGoal.dataset.goal = goal.id;
+      const toggleFavorite = goal.status === 'done'
+        ? button(`btn ${goal.favorite ? 'btn-ghost' : 'btn-primary'}`, goal.favorite ? '取消收藏' : '收藏为成就')
+        : null;
+      if (toggleFavorite) { toggleFavorite.dataset.action = 'detail-favorite'; toggleFavorite.dataset.goal = goal.id; }
       const finish = button('btn btn-primary', '完成'); finish.dataset.action = 'modal-close';
-      append(foot, editGoal, finish); append(body, foot);
+      append(foot, editGoal, ...(toggleFavorite ? [toggleFavorite] : []), finish); append(body, foot);
       append(sheet, body);
       return;
     }
@@ -517,12 +567,12 @@
       append(sheet, modalHeader(goal ? '编辑目标' : '新建目标', goal ? '修改目标本身；步骤在卡片里单独编辑。' : '写下一件最近想做的事，之后可以随时拆步骤。'));
       const form = el('form', 'modal-form'); form.id = 'goalForm';
       const title = el('input', 'input'); title.name = 'title'; title.required = true; title.maxLength = 120; title.value = goal ? goal.title : ''; title.placeholder = '例如：把个人网站重新整理一遍';
-      append(form, field('目标标题', title));
+      append(form, field('标题', title));
       const row = el('div', 'field-row');
-      const horizon = selectControl('horizon', [['short', '短期目标'], ['long', '长期目标']], goal ? goal.horizon : 'short');
+      const horizon = selectControl('horizon', [['short', '短期'], ['long', '长期']], goal ? goal.horizon : 'short');
       const status = selectControl('status', [['active', '进行中'], ['paused', '已暂停'], ['done', '已完成'], ['dropped', '已放弃']], goal ? goal.status : 'active');
-      append(row, field('期限类型', horizon), field('状态', status)); append(form, row);
-      const date = el('input', 'input'); date.type = 'date'; date.name = 'targetDate'; date.value = goal && goal.targetDate ? goal.targetDate : ''; append(form, field('截止日期（可留空）', date));
+      append(row, field('分类', horizon), field('状态', status)); append(form, row);
+      const date = el('input', 'input'); date.type = 'date'; date.name = 'targetDate'; date.value = goal && goal.targetDate ? goal.targetDate : ''; append(form, field('目标日期（可留空）', date));
       const why = el('textarea', 'input textarea'); why.name = 'why'; why.maxLength = 600; why.rows = 3; why.value = goal ? (goal.why || '') : ''; why.placeholder = '为什么想做这件事？可选'; append(form, field('原因 / 背景', why));
       const foot = el('div', 'modal-actions'); const cancel = button('btn btn-ghost', '取消'); cancel.dataset.action = 'modal-close'; const save = el('button', 'btn btn-primary', goal ? '保存修改' : '创建目标'); save.type = 'submit'; append(foot, cancel, save); append(form, foot); append(sheet, form);
       setTimeout(() => { title.focus(); title.select(); }, 0);
@@ -571,8 +621,11 @@
     const data = new FormData(form);
     const title = String(data.get('title') || '').trim(); if (!title) throw new Error('请填写步骤内容。');
     const goal = (state.plan?.goals || []).find(g => g.id === state.modal?.goalId); const step = goal?.steps.find(s => s.id === state.modal?.stepId); if (!goal || !step) throw new Error('这一步已经不存在，请重新打开。');
-    await runAction('step.update', { goalId: goal.id, stepId: step.id, expectedVersion: goal.version, title, note: String(data.get('note') || '').trim(), done: data.get('done') === 'on' });
+    const wasDone = step.done;
+    const done = data.get('done') === 'on';
+    await runAction('step.update', { goalId: goal.id, stepId: step.id, expectedVersion: goal.version, title, note: String(data.get('note') || '').trim(), done });
     state.modal = null; renderModal(); showToast('步骤已保存');
+    if (!wasDone && done) askCompletionIfNeeded(goal.id, true);
   }
   async function applyAppearance(patch) {
     try { const result = await bridge.window.appearance(patch); state.theme = result.theme || state.theme; state.accent = result.accent || ''; applyAccentPalette(); renderChrome(); if (state.modal?.type === 'appearance') renderModal(); }
@@ -594,11 +647,22 @@
     try {
       if (action === 'goal-detail') { state.modal = { type: 'detail', goalId: goal.id, editingNoteId: null }; renderModal(); }
       else if (action === 'goal-edit') { state.modal = { type: 'goal', goalId: goal.id }; renderModal(); }
-      else if (action === 'goal-done') { await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, status: 'done' }); showToast('目标已完成，已收进「已完成目标」'); }
+      else if (action === 'goal-done') { await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, status: 'done' }); showToast('目标已完成，已收进「已完成」'); }
       else if (action === 'goal-restore') { await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, status: 'active' }); showToast('目标已恢复为进行中'); }
+      else if (action === 'goal-favorite') {
+        const favorite = !isAchievement(goal);
+        await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, favorite });
+        showToast(favorite ? '已收藏为成就，不会被自动清理' : '已取消成就收藏，回到普通已完成记录');
+      }
       else if (action === 'goal-focus') { const step = goal.steps.find(s => !s.done) || null; await runAction('focus.set', { goalId: goal.id, stepId: step ? step.id : null, note: '' }); showToast('已设为现在该做'); }
       else if (action === 'step-add') { const fresh = (state.plan?.goals || []).find(g => g.id === goal.id); state.modal = { type: 'new-step', goalId: goal.id, version: fresh.version }; renderNewStepModal(state.modal); }
-      else if (action === 'step-toggle') { const step = goal.steps.find(s => s.id === btn.dataset.step); if (!step) return; await runAction('step.update', { goalId: goal.id, stepId: step.id, expectedVersion: goal.version, done: !step.done }); showToast(step.done ? '已恢复为未完成' : '步骤已完成'); }
+      else if (action === 'step-toggle') {
+        const step = goal.steps.find(s => s.id === btn.dataset.step); if (!step) return;
+        const wasDone = step.done;
+        await runAction('step.update', { goalId: goal.id, stepId: step.id, expectedVersion: goal.version, done: !wasDone });
+        showToast(wasDone ? '已恢复为未完成' : '步骤已完成');
+        if (!wasDone) askCompletionIfNeeded(goal.id, true);
+      }
       else if (action === 'step-edit') { state.modal = { type: 'step', goalId: goal.id, stepId: btn.dataset.step }; renderModal(); }
     } catch (error) { showToast(error.message || '保存失败，请重试', true); }
   });
@@ -614,13 +678,42 @@
     setTimeout(() => input.focus(), 0);
   }
   nodes.modalRoot.addEventListener('click', async (event) => {
-    const btn = event.target.closest('[data-action]');
-    const targetAction = btn ? btn.dataset.action : (event.target.classList?.contains('modal-backdrop') ? 'modal-close' : null);
+    // The backdrop is a modal ancestor: never use closest('[data-action]') here,
+    // otherwise a click on any select, date picker or text field would resolve
+    // to the backdrop and close the dialog before its control can open.
+    const clickedBackdrop = Boolean(event.target.classList?.contains('modal-backdrop'));
+    const btn = clickedBackdrop ? null : event.target.closest('button[data-action]');
+    const targetAction = clickedBackdrop ? 'modal-close' : (btn ? btn.dataset.action : null);
     if (!targetAction) return;
     if (targetAction === 'modal-close' || targetAction === 'modal-backdrop') { state.modal = null; renderModal(); return; }
     if (targetAction === 'appearance-theme') { await applyAppearance({ theme: btn.dataset.value }); return; }
     if (targetAction === 'appearance-accent') { await applyAppearance({ accent: btn.dataset.value }); return; }
+    if (targetAction === 'completion-confirm' || targetAction === 'completion-not-yet') {
+      const goal = (state.plan?.goals || []).find(item => item.id === btn.dataset.goal);
+      if (!goal) { state.modal = null; renderModal(); return; }
+      try {
+        if (targetAction === 'completion-confirm') {
+          await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, status: 'done' });
+          state.modal = null; renderModal(); showToast('目标已完成，已收进「已完成」');
+        } else {
+          await runAction('completion.dismiss', { goalId: goal.id, expectedVersion: goal.version });
+          state.modal = null; renderModal(); showToast('好的，之后可以手动标记完成');
+        }
+      } catch (error) { state.modal = null; renderModal(); showToast(error?.message || '保存失败，请重试', true); }
+      return;
+    }
     if (targetAction === 'detail-edit-goal') { state.modal = { type: 'goal', goalId: btn.dataset.goal }; renderModal(); return; }
+    if (targetAction === 'detail-favorite') {
+      const goal = (state.plan?.goals || []).find(g => g.id === btn.dataset.goal); if (!goal) return;
+      try {
+        const favorite = !isAchievement(goal);
+        await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, favorite });
+        state.modal = { type: 'detail', goalId: goal.id, editingNoteId: null };
+        renderModal();
+        showToast(favorite ? '已收藏为成就，不会被自动清理' : '已取消成就收藏，回到普通已完成记录');
+      } catch (error) { showToast(error.message, true); }
+      return;
+    }
     if (targetAction === 'note-edit') { state.modal = { type: 'detail', goalId: btn.dataset.goal, editingNoteId: btn.dataset.note }; renderModal(); return; }
     if (targetAction === 'note-cancel') { state.modal.editingNoteId = null; renderModal(); return; }
     if (targetAction === 'note-remove') {
@@ -637,6 +730,17 @@
   });
   nodes.modalRoot.addEventListener('change', async (event) => {
     if (event.target.id === 'customAccent') await applyAppearance({ accent: event.target.value });
+    if (event.target.id === 'retentionDays') {
+      const days = Number(event.target.value);
+      try {
+        await runAction('settings.update', { retentionDays: days });
+        showToast(days === 0 ? '已设为永不自动清理，收藏的成就始终保留' : `普通已完成条目将保留 ${days} 天`);
+        if (state.modal?.type === 'appearance') renderModal();
+      } catch (error) {
+        showToast(error?.message || '保留期限保存失败', true);
+        if (state.modal?.type === 'appearance') renderModal();
+      }
+    }
   });
   nodes.modalRoot.addEventListener('submit', async (event) => {
     event.preventDefault(); const form = event.target;
