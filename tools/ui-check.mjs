@@ -2,10 +2,11 @@
 // DevTools protocol. Run `tools/smoke-widget.mjs` first so `.smoke-data` has a
 // fresh fixture, stop PlanBoard, then run this file and inspect `.smoke-data/capture`.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { PlanStore } from '../src/store.js';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -16,6 +17,8 @@ const captureDir = join(root, 'capture');
 const planFile = join(root, 'plan.json');
 const stateFile = join(root, 'widget-state.json');
 const bridgeFile = join(root, 'bridge.json');
+const timerFile = join(root, 'timer.json');
+const logFile = join(root, 'widget.log');
 const port = 9333;
 
 function assert(condition, message) {
@@ -23,9 +26,60 @@ function assert(condition, message) {
   console.log(`ok - ${message}`);
 }
 function readJson(file) { return JSON.parse(readFileSync(file, 'utf8')); }
+function paeth(left, up, upLeft) {
+  const p = left + up - upLeft;
+  const pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - upLeft);
+  return pa <= pb && pa <= pc ? left : (pb <= pc ? up : upLeft);
+}
+function alphaStats(png) {
+  let pos = 8, width = 0, height = 0, colorType = 0, bitDepth = 0;
+  const idat = [];
+  while (pos + 8 <= png.length) {
+    const len = png.readUInt32BE(pos);
+    const type = png.toString('ascii', pos + 4, pos + 8);
+    const data = png.subarray(pos + 8, pos + 8 + len);
+    if (type === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); bitDepth = data[8]; colorType = data[9]; }
+    else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') break;
+    pos += 12 + len;
+  }
+  if (bitDepth !== 8 || colorType !== 6) throw new Error(`alphaStats expects an 8-bit RGBA PNG (got ${bitDepth}/${colorType})`);
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * 4;
+  const full = Buffer.alloc(stride);
+  let prev = Buffer.alloc(stride);
+  let offset = 0, transparent = 0, min = 255, max = 0, borderMax = 0;
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[offset++];
+    for (let x = 0; x < stride; x += 1) {
+      const left = x >= 4 ? full[x - 4] : 0;
+      const up = prev[x];
+      const upLeft = x >= 4 ? prev[x - 4] : 0;
+      let value = raw[offset + x];
+      if (filter === 1) value += left;
+      else if (filter === 2) value += up;
+      else if (filter === 3) value += Math.floor((left + up) / 2);
+      else if (filter === 4) value += paeth(left, up, upLeft);
+      full[x] = value & 255;
+    }
+    offset += stride;
+    for (let x = 0; x < width; x += 1) {
+      const alpha = full[x * 4 + 3];
+      if (alpha === 0) transparent += 1;
+      if (alpha < min) min = alpha;
+      if (alpha > max) max = alpha;
+      if ((x === 0 || x === width - 1 || y === 0 || y === height - 1) && alpha > borderMax) borderMax = alpha;
+    }
+    prev = Buffer.from(full);
+  }
+  return { width, height, minAlpha: min, maxAlpha: max, borderMax, transparentRatio: transparent / (width * height) };
+}
 
 if (!existsSync(exe)) throw new Error('Run tools/smoke-widget.mjs first to prepare .smoke-data/app.');
 mkdirSync(captureDir, { recursive: true });
+// The timer file is independent of plan.json. A new run must not inherit an
+// interrupted stopwatch from a previous (possibly failed) UI check.
+if (existsSync(timerFile)) unlinkSync(timerFile);
 
 // Add three completed goals to the three existing fixture goals, so the
 // "show all completed" behaviour has more rows than the default limit of three.
@@ -121,30 +175,75 @@ async function main() {
     })()`);
     if (submitted !== true) throw new Error(String(submitted));
   };
-  const screenshot = async name => {
+  const screenshot = async (name, { waitForToast = true } = {}) => {
+    // Captures are documentation too: let modal transitions and toasts finish first.
+    for (let i = 0; i < (waitForToast ? 24 : 0); i += 1) {
+      if (!(await evaluate(`!!document.querySelector('#toast.is-show')`))) break;
+      await wait(250);
+    }
+    await wait(350);
     const result = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(captureDir, name), Buffer.from(result.data, 'base64'));
     console.log(`capture - ${name}`);
   };
   const currentPlan = () => readJson(planFile);
   const currentState = () => readJson(stateFile);
+  const currentTimer = () => existsSync(timerFile) ? readJson(timerFile) : { active: null, history: [], nextId: 1 };
+  const waitNode = async (predicate, label, timeout = 9000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      if (predicate()) return;
+      await wait(100);
+    }
+    throw new Error(`Timed out waiting for: ${label}`);
+  };
 
   await waitFor(`!!document.querySelector('.board-toolbar') && document.querySelectorAll('.goal-card').length >= 2`, 'initial board');
+  assert(await evaluate(`document.title === '日行' && document.querySelector('.brand-title')?.textContent === '日行'`), 'the widget brand is 日行');
+  assert(await evaluate(`!!document.querySelector('.topbar #ballModeBtn')`), 'the floating-ball entry is exposed in the top bar');
   assert((await evaluate(`document.querySelectorAll('button[data-action="section-toggle"]').length`)) >= 3, 'short, long and completed sections render collapse controls');
   assert(await evaluate(`!document.querySelector('section[data-section="done"] .section-body')`), 'completed section starts collapsed');
   const sectionTitles = await evaluate(`[...document.querySelectorAll('.section-title')].map(node => node.textContent)`);
   assert(sectionTitles.includes('短期') && sectionTitles.includes('长期') && sectionTitles.includes('已完成'), 'sections use the shorter labels: 短期 / 长期 / 已完成');
   assert(!sectionTitles.some(title => /短期目标|长期目标|已完成目标/.test(title)), 'old verbose section labels are gone');
+  const summaryLook = await evaluate(`(() => {
+    const row = document.querySelector('.summary-row');
+    const quote = document.querySelector('.summary-quote');
+    const track = document.querySelector('.summary-quote-track');
+    return {
+      text: track?.textContent || '',
+      counts: document.querySelector('.summary-counts')?.textContent || '',
+      rowText: row?.textContent || '',
+      overflow: quote ? getComputedStyle(quote).overflowX : '',
+      nowrap: track ? getComputedStyle(track).whiteSpace : '',
+      align: quote ? getComputedStyle(quote).textAlign : '',
+      cursor: quote ? getComputedStyle(quote).cursor : '',
+      tag: quote?.tagName || '',
+    };
+  })()`);
+  assert(summaryLook.text.length > 0 && !summaryLook.rowText.includes('已完成步骤'), 'the summary row replaces completed-step counts with an encouraging line');
+  assert(summaryLook.overflow === 'hidden' && summaryLook.nowrap === 'nowrap', 'the encouraging line lives in a horizontal single-line scroller');
+  assert(summaryLook.align === 'right' && summaryLook.cursor === 'pointer' && summaryLook.tag === 'BUTTON', 'the encouraging line is right-aligned and clickable');
+  const quotesSeen = new Set([summaryLook.text]);
+  let previousQuote = summaryLook.text;
+  for (let index = 0; index < 30; index += 1) {
+    await click('.summary-quote');
+    const quoteText = await evaluate(`document.querySelector('.summary-quote-track')?.textContent || ''`);
+    assert(quoteText.length > 0 && quoteText !== previousQuote, 'clicking the encouragement switches to a different sentence');
+    quotesSeen.add(quoteText);
+    previousQuote = quoteText;
+  }
+  assert(quotesSeen.size >= 28, 'the encouragement pool has been expanded with many more sentences');
 
   // 0. The DSH host can connect or disconnect while the widget is already open.
   const now = new Date().toISOString();
   writeFileSync(bridgeFile, JSON.stringify({
     version: 1, pid: 424242, startedAt: now, heartbeatAt: now, sessionId: 'smoke-plan-chat',
-    lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话 · 规划数据检查正常',
+    lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话 · 前方道路拥堵，但您仍在最优路线上',
     lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '已通知主规划对话执行启动同步检查。',
   }, null, 2) + '\n', 'utf8');
-  await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接') && document.getElementById('connectionBar')?.textContent.includes('规划数据检查正常')`, 'live connection reflected');
-  assert(true, 'DSH connection appears without restarting the widget');
+  await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接') && document.getElementById('connectionBar')?.textContent.includes('前方道路拥堵，但您仍在最优路线上')`, 'live connection reflected');
+  assert(true, 'DSH connection appears without restarting the widget and uses the new encouraging status line');
   await screenshot('ui-01-connected.png');
   unlinkSync(bridgeFile);
   await waitFor(`document.getElementById('syncText')?.textContent.includes('独立运行') && !document.getElementById('connectionBar')`, 'live disconnect reflected');
@@ -153,9 +252,9 @@ async function main() {
   // 1. Create a goal through the widget itself.
   await click('[data-action="new-goal"]');
   await waitFor(`!!document.getElementById('goalForm')`, 'new goal dialog');
+  assert(await evaluate(`!document.querySelector('#goalForm [name="status"]')`), 'a new goal no longer asks for a lifecycle status');
   for (const [selector, label] of [
     ['select[name="horizon"]', 'horizon select'],
-    ['select[name="status"]', 'status select'],
     ['input[name="targetDate"]', 'target date field'],
   ]) {
     await click(selector);
@@ -164,7 +263,7 @@ async function main() {
   }
   await wait(220);
   await screenshot('ui-02-new-goal.png');
-  await submit('goalForm', { title: '周末整理书桌', horizon: 'short', status: 'active', targetDate: '2026-12-28', why: '给下周腾出清爽的工作区' });
+  await submit('goalForm', { title: '周末整理书桌', horizon: 'short', targetDate: '2026-12-28', why: '给下周腾出清爽的工作区' });
   await waitFor(`[...document.querySelectorAll('.goal-title')].some(node => node.textContent === '周末整理书桌')`, 'created goal');
   let goal = currentPlan().goals.find(item => item.title === '周末整理书桌');
   assert(goal && goal.steps.length === 0, 'new goal is saved to plan.json');
@@ -212,7 +311,7 @@ async function main() {
   // 3b. Open a goal card, record advice/decisions, edit and delete them.
   await click(`.goal-title-btn[data-goal="${goal.id}"]`);
   await waitFor(`!!document.querySelector('.detail-body') && !!document.getElementById('noteAddForm')`, 'goal detail dialog');
-  assert((await evaluate(`document.querySelector('.detail-empty')?.textContent || ''`)).includes('还没有建议或备注'), 'detail opens with an empty advice state');
+  assert((await evaluate(`document.querySelector('.detail-notes .detail-empty')?.textContent || ''`)).includes('还没有建议或备注'), 'detail opens with an empty advice state');
   await wait(320);
   await screenshot('ui-03b-detail-empty.png');
   await submit('targetDateForm', { targetDate: '2027-02-14' });
@@ -264,11 +363,12 @@ async function main() {
 
   // 4. Theme, preset accent, and custom colour; the brand icon follows the accent.
   const brandBase = await evaluate(`getComputedStyle(document.querySelector('.brand-mark')).backgroundImage`);
-  await click('#themeBtn');
+  await click('.board-toolbar [data-action="appearance"]');
   await waitFor(`!!document.querySelector('.modal-sheet')`, 'appearance dialog');
   await wait(320);
   await screenshot('ui-04-appearance.png');
   assert(await evaluate(`!document.getElementById('retentionDays')`), 'completed-retention options now live in settings, not appearance');
+  assert(await evaluate(`document.querySelectorAll('[data-action="appearance-ball-style"]').length === 0`), 'appearance no longer offers alternate floating-ball skins');
   await click('[data-action="appearance-theme"][data-value="dark"]');
   await waitFor(`window.matchMedia('(prefers-color-scheme: dark)').matches`, 'dark theme');
   assert(currentState().theme === 'dark', 'dark theme is saved in widget-state.json');
@@ -294,6 +394,16 @@ async function main() {
   await wait(180);
   assert(await evaluate(`getComputedStyle(document.querySelector('.brand-mark')).backgroundImage === ${JSON.stringify(brandBase)}`), 'clearing the accent restores the default brand icon colour');
   await screenshot('ui-06-board-after-appearance.png');
+  const themeCycle = [];
+  let expectedTheme = currentState().theme;
+  for (const expected of ['light', 'dark', 'system']) {
+    await click('#themeBtn');
+    for (let attempt = 0; attempt < 40 && currentState().theme !== expected; attempt += 1) await wait(100);
+    expectedTheme = currentState().theme;
+    themeCycle.push(expectedTheme);
+    assert(await evaluate(`!document.querySelector('.modal-sheet')`), 'the top-bar theme button switches the theme directly without opening Appearance');
+  }
+  assert(themeCycle.join(',') === 'light,dark,system', 'the top-bar theme button cycles light, dark, and follow-system');
 
   // 4b. Settings: shorter/custom retention, default horizon, completion prompt, version.
   await click('.board-toolbar [data-action="settings"]');
@@ -301,6 +411,8 @@ async function main() {
   await wait(2500);
   assert(await evaluate(`document.querySelector('.modal-sheet').textContent.includes(${JSON.stringify(`v${packageVersion}`)})`), 'settings shows the running widget version');
   assert(await evaluate(`typeof window.planBoard?.window?.openDataFolder === 'function'`), 'settings exposes the native open-data-folder action');
+  assert(await evaluate(`!document.getElementById('ballModeToggle') && !document.querySelector('[data-action="settings-ball-mode"]')`), 'the floating-ball switch is not duplicated inside Settings');
+  assert(await evaluate(`!!document.getElementById('ballModeBtn')`), 'the floating-ball switch lives in the top bar');
   const retentionValues = await evaluate(`[...document.getElementById('retentionDays').options].map(option => option.value)`);
   assert(retentionValues.includes('7') && retentionValues.includes('15') && retentionValues.includes('custom'), 'retention select includes shorter options and a custom option');
   await screenshot('ui-06b-settings.png');
@@ -327,6 +439,16 @@ async function main() {
   for (let attempt = 0; attempt < 40 && currentPlan().settings.completedRetentionDays !== originalRetention; attempt += 1) await wait(100);
   assert(currentPlan().settings.completedRetentionDays === originalRetention, 'the completed-retention setting can be restored');
   await wait(160);
+  const originalUndoLimit = currentPlan().settings.undoLimit ?? 5;
+  await submit('undoLimitForm', { undoLimit: '3' });
+  for (let attempt = 0; attempt < 40 && currentPlan().settings.undoLimit !== 3; attempt += 1) await wait(100);
+  assert(currentPlan().settings.undoLimit === 3, 'the undo-history limit can be changed from settings');
+  await submit('undoLimitForm', { undoLimit: '0' });
+  await wait(260);
+  assert(currentPlan().settings.undoLimit === 3 && await evaluate(`!!document.getElementById('undoLimitForm')`), 'an invalid undo limit is rejected without closing settings');
+  await submit('undoLimitForm', { undoLimit: String(originalUndoLimit) });
+  for (let attempt = 0; attempt < 40 && currentPlan().settings.undoLimit !== originalUndoLimit; attempt += 1) await wait(100);
+  assert(currentPlan().settings.undoLimit === originalUndoLimit, 'the undo-history limit can be restored');
   await click('[data-action="settings-default-horizon"][data-value="long"]');
   for (let attempt = 0; attempt < 40 && currentState().defaultHorizon !== 'long'; attempt += 1) await wait(100);
   assert(currentState().defaultHorizon === 'long', 'the default goal horizon is saved from settings');
@@ -336,6 +458,13 @@ async function main() {
   await evaluate(`(() => { const input = document.getElementById('promptOnAllSteps'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   for (let attempt = 0; attempt < 40 && currentState().promptOnAllSteps !== true; attempt += 1) await wait(100);
   assert(currentState().promptOnAllSteps === true, 'the completion prompt can be turned back on');
+  assert(await evaluate(`document.getElementById('syncOnStartup')?.checked === true`), 'startup sync notification is enabled by default');
+  await evaluate(`(() => { const input = document.getElementById('syncOnStartup'); input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  for (let attempt = 0; attempt < 40 && currentState().syncOnStartup !== false; attempt += 1) await wait(100);
+  assert(currentState().syncOnStartup === false, 'startup sync notification can be turned off from settings');
+  await evaluate(`(() => { const input = document.getElementById('syncOnStartup'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  for (let attempt = 0; attempt < 40 && currentState().syncOnStartup !== true; attempt += 1) await wait(100);
+  assert(currentState().syncOnStartup === true, 'startup sync notification can be turned back on');
   await click('[data-action="modal-close"]');
   await waitFor(`!document.querySelector('.modal-sheet')`, 'settings dialog closed');
   await click('.board-toolbar [data-action="new-goal"]');
@@ -357,6 +486,8 @@ async function main() {
   await waitFor(`!!document.querySelector('.completion-copy') && !!document.querySelector('[data-action="completion-not-yet"]')`, 'completion question after checking the last step');
   await wait(320);
   await screenshot('ui-07-completion-ask.png');
+  const completionText = await evaluate(`document.querySelector('.modal-sheet')?.textContent || ''`);
+  assert(completionText.includes('不改步骤就不再询问') && !completionText.includes('只要步骤没有增减'), 'the completion prompt uses the shorter explanation');
   assert(currentPlan().goals.find(item => item.id === goal.id).status === 'active', 'checking all steps does not silently complete the goal');
   await click('[data-action="completion-not-yet"]');
   await waitFor(`!document.querySelector('.modal-sheet')`, 'completion question dismissed with not yet');
@@ -436,6 +567,372 @@ async function main() {
   await waitFor(`!document.querySelector('.completion-copy')`, 'completion question closed after confirming');
   for (let attempt = 0; attempt < 40 && currentPlan().goals.find(item => item.id === goal.id).status !== 'done'; attempt += 1) await wait(100);
   assert(currentPlan().goals.find(item => item.id === goal.id).status === 'done', 'choosing completed moves the goal into completed');
+
+  // 9. Window preferences live in Settings and survive a re-render.
+  await click('.board-toolbar [data-action="settings"]');
+  await waitFor(`!!document.getElementById('edgeDock')`, 'window section in settings');
+  assert(await evaluate(`document.getElementById('edgeDock').checked === true`), 'edge docking is enabled by default');
+  await evaluate(`(() => { const input = document.getElementById('edgeDock'); input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  for (let attempt = 0; attempt < 40 && currentState().edgeDock !== false; attempt += 1) await wait(100);
+  assert(currentState().edgeDock === false, 'edge docking can be turned off from settings');
+  await evaluate(`(() => { const input = document.getElementById('edgeDock'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  for (let attempt = 0; attempt < 40 && currentState().edgeDock !== true; attempt += 1) await wait(100);
+  assert(currentState().edgeDock === true, 'edge docking can be turned back on from settings');
+  await wait(300);
+  await screenshot('ui-10-settings-window.png');
+  await click('[data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.modal-sheet')`, 'settings closed before check-in test');
+
+  // 10. A normal long goal starts without check-in controls; a linked timer can opt it in.
+  await click('.board-toolbar [data-action="new-goal"]');
+  await waitFor(`!!document.getElementById('goalForm')`, 'new long goal dialog');
+  await submit('goalForm', {
+    title: '每日打卡与计时测试', horizon: 'long',
+    targetDate: '2027-01-31', why: '验证每日打卡、计时与撤销',
+  });
+  await waitFor(`[...document.querySelectorAll('.goal-title')].some(node => node.textContent === '每日打卡与计时测试')`, 'long goal created');
+  let v6Goal = currentPlan().goals.find(item => item.title === '每日打卡与计时测试');
+  assert(v6Goal?.horizon === 'long', 'a long goal can be created from the widget');
+  await click(`article[data-goal="${v6Goal.id}"] [data-action="step-add"]`);
+  await waitFor(`!!document.getElementById('newStepForm')`, 'dialog for the check-in step');
+  await submit('newStepForm', { title: '每天读一章并记下要点' });
+  await waitFor(`!!document.querySelector('article[data-goal="${v6Goal.id}"] [data-action="step-toggle"]')`, 'step on the long goal');
+  v6Goal = currentPlan().goals.find(item => item.id === v6Goal.id);
+  const v6Step = v6Goal.steps[0];
+  const goalV6 = () => currentPlan().goals.find(item => item.id === v6Goal.id);
+  const dateKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const todayKey = dateKey(new Date());
+  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayKey = dateKey(yesterday);
+  assert(goalV6().checkin.enabled === false, 'daily check-in starts disabled');
+  assert(await evaluate(`!document.querySelector('article[data-goal="${v6Goal.id}"] .checkin-block') && !document.querySelector('article[data-goal="${v6Goal.id}"] [data-action="checkin-enable"]')`), 'no daily check-in controls are forced onto a normal long goal card');
+  await click(`article[data-goal="${v6Goal.id}"] .goal-title-btn`);
+  await waitFor(`!!document.querySelector('.detail-body')`, 'detail dialog before any timer');
+  assert(await evaluate(`!document.querySelector('.detail-checkin') && !document.querySelector('.detail-focus') && !document.querySelector('[data-action="checkin-enable"]')`), 'a normal long goal shows no check-in or focus block before it is linked to a timer');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.detail-body')`, 'detail closed before timer test');
+
+  // 11. Timer: plain timing is always available; check-in is opt-in through a
+  // linked countdown/pomodoro, and targeted timers become focus stats.
+  const setTimerGoal = async goalId => evaluate(`(() => {
+    const select = document.getElementById('timerGoal');
+    if (!select) return false;
+    select.value = ${JSON.stringify(goalId)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await click('.board-toolbar [data-action="timer-open"]');
+  await waitFor(`!!document.getElementById('timerForm')`, 'timer dialog');
+  const timerChoices = await evaluate(`[...document.getElementById('timerGoal').options].map(option => [option.value, option.textContent])`);
+  assert(timerChoices[0]?.[0] === '' && timerChoices[0]?.[1].includes('单纯计时'), 'the timer dialog offers plain timing as the default choice');
+  assert(timerChoices.some(choice => choice[0] === v6Goal.id), 'timer dialog can link an active goal');
+  assert((await evaluate(`[...document.querySelectorAll('[data-action="timer-mode"]')].map(node => node.dataset.value).join(',')`)) === 'countdown,stopwatch,pomodoro', 'timer dialog offers countdown, stopwatch and pomodoro');
+  await setTimerGoal(v6Goal.id);
+  await waitFor(`!!document.getElementById('timerDailyCheckin')`, 'daily check-in option appears for a linked long goal');
+  assert(await evaluate(`document.getElementById('timerDailyCheckin').checked === false`), 'daily check-in is not preselected for a goal that has not enabled it');
+  await waitFor(`[...document.getElementById('timerStep')?.options || []].some(option => option.value === ${JSON.stringify(v6Step.id)})`, 'timer step link available');
+  await click('[data-action="timer-mode"][data-value="countdown"]');
+  await waitFor(`!!document.getElementById('timerMinutes')`, 'countdown inputs');
+  await submit('timerForm', { minutes: '0', seconds: '2', goalId: v6Goal.id, stepId: v6Step.id, label: '倒计时界面测试', dailyCheckin: true });
+  await waitNode(() => currentTimer().active?.mode === 'countdown' && currentTimer().active?.status === 'running', 'countdown active');
+  await waitFor(`!!document.querySelector('[data-timer-active]')`, 'active timer card');
+  assert(currentTimer().active.goalId === v6Goal.id && currentTimer().active.stepId === v6Step.id && currentTimer().active.dailyCheckin === true, 'countdown stores its linked goal, step and daily check-in choice');
+  await wait(220);
+  await screenshot('ui-12-timer-countdown.png', { waitForToast: false });
+  await waitNode(() => currentTimer().active === null && currentTimer().history[0]?.mode === 'countdown', 'countdown auto-finished', 7000);
+  await waitNode(() => goalV6()?.checkin.enabled === true && goalV6().checkin.dates.includes(todayKey), 'daily check-in recorded after linked countdown');
+  assert(currentTimer().history[0].completed === true && currentTimer().history[0].durationSec === 2 && currentTimer().history[0].dailyCheckin === true, 'a two-second countdown finishes itself and remembers the check-in choice');
+  assert(goalV6().status === 'active' && goalV6().steps[0].done === false, 'finishing a linked timer does not silently tick the step or finish the goal');
+  assert(goalV6().checkin.dates.length === 1, 'finishing a linked countdown automatically checks in today without a separate check-in form');
+  await waitFor(`document.querySelector('article[data-goal="${v6Goal.id}"] .tag-checkin')?.textContent.includes('打卡 1 天')`, 'check-in badge appears on the goal card after the linked countdown');
+  await waitFor(`document.querySelector('.timer-history')?.textContent.includes('倒计时界面测试')`, 'timer history rendered');
+  await evaluate(`(() => { const sheet = document.querySelector('.modal-sheet'); if (sheet) sheet.scrollTop = sheet.scrollHeight; return true; })()`);
+  await wait(260);
+  await screenshot('ui-13-timer-history.png');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.timer-form')`, 'timer dialog closed after countdown');
+
+  await click(`article[data-goal="${v6Goal.id}"] .goal-title-btn`);
+  await waitFor(`!!document.querySelector('.detail-body') && !!document.querySelector('.detail-focus') && !!document.querySelector('.detail-checkin')`, 'detail dialog shows focus stats and daily check-in after a linked countdown');
+  await waitFor(`document.querySelectorAll('.checkin-calendar .checkin-day').length === 56`, 'eight-week check-in grid appears only after check-in was enabled by a linked timer');
+  assert(await evaluate(`document.querySelector('.checkin-calendar .checkin-day.is-on')?.dataset.date === ${JSON.stringify(todayKey)}`), 'the calendar marks today as checked in after the linked countdown');
+  const firstFocus = await evaluate(`({
+    stats: [...document.querySelectorAll('.detail-focus .focus-stats strong')].map(node => node.textContent),
+    todayBar: !!document.querySelector('.detail-focus .focus-chart .focus-day.is-today.has-focus'),
+    recent: [...document.querySelectorAll('.detail-focus .focus-record-title')].map(node => node.textContent),
+    checkin: [...document.querySelectorAll('.detail-checkin .checkin-stats strong')].map(node => node.textContent)
+  })`);
+  assert(firstFocus.stats.join('|') === '1|2 秒|1', 'focus stats aggregate count, total time and active days for this goal');
+  assert(firstFocus.todayBar, 'focus stats chart marks today as an active day');
+  assert(firstFocus.recent.some(text => text.includes('倒计时界面测试')), 'focus stats list the linked timer as a recent session');
+  assert(firstFocus.checkin.join('|') === '1|1|1', 'check-in detail shows the automatically recorded day');
+  await click(`button[data-action="checkin-day-toggle"][data-goal="${v6Goal.id}"][data-date="${yesterdayKey}"]`);
+  await waitNode(() => goalV6()?.checkin.dates.includes(yesterdayKey), 'yesterday backfilled');
+  await waitFor(`document.querySelectorAll('.detail-checkin .checkin-stats strong')[0]?.textContent === '2' && document.querySelector('article[data-goal="${v6Goal.id}"] .tag-checkin')?.textContent.includes('打卡 2 天')`, 'backfilled check-in updates both detail and card badge');
+  assert(goalV6().checkin.dates.includes(todayKey) && goalV6().checkin.dates.includes(yesterdayKey), 'backfilling yesterday keeps today and saves a second check-in date');
+  await wait(300);
+  await screenshot('ui-11-checkin-detail.png');
+  await evaluate(`(() => { const block = document.querySelector('.detail-checkin'); if (block) block.scrollIntoView({ block: 'start' }); return true; })()`);
+  await wait(260);
+  await screenshot('ui-11b-checkin-calendar.png');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.detail-body')`, 'detail closed after check-in and focus stats');
+
+  // A linked stopwatch still records focused time, but it never ticks the daily check-in.
+  await click('.board-toolbar [data-action="timer-open"]');
+  await waitFor(`!!document.getElementById('timerForm')`, 'timer dialog reopened');
+  await click('[data-action="timer-mode"][data-value="stopwatch"]');
+  await waitFor(`!document.getElementById('timerMinutes')`, 'stopwatch mode selected');
+  await setTimerGoal(v6Goal.id);
+  await waitFor(`[...document.getElementById('timerStep')?.options || []].some(option => option.value === ${JSON.stringify(v6Step.id)})`, 'stopwatch step link available');
+  assert(await evaluate(`!document.getElementById('timerDailyCheckin')`), 'a stopwatch does not offer daily check-in');
+  await submit('timerForm', { goalId: v6Goal.id, stepId: v6Step.id, label: '正计时界面测试' });
+  await waitNode(() => currentTimer().active?.mode === 'stopwatch' && currentTimer().active?.status === 'running', 'stopwatch active');
+  assert(currentTimer().active.dailyCheckin === false && currentTimer().active.goalId === v6Goal.id, 'a linked stopwatch keeps its focus target without a check-in flag');
+  await waitFor(`!!document.querySelector('[data-timer-active]')`, 'active stopwatch card');
+  await wait(400);
+  await click('[data-timer-active] [data-action="timer-pause"]');
+  await waitNode(() => currentTimer().active?.status === 'paused', 'stopwatch paused');
+  await waitFor(`document.querySelector('[data-timer-active]')?.textContent.includes('已暂停')`, 'paused state rendered');
+  const frozenElapsed = currentTimer().active.accumulatedMs;
+  await wait(750);
+  assert(currentTimer().active.accumulatedMs === frozenElapsed, 'pausing a stopwatch freezes elapsed time');
+  await screenshot('ui-14-timer-paused.png');
+  await click('[data-timer-active] [data-action="timer-resume"]');
+  await waitNode(() => currentTimer().active?.status === 'running', 'stopwatch resumed');
+  await waitFor(`!document.querySelector('[data-timer-active]')?.textContent.includes('已暂停')`, 'running state rendered');
+  await wait(900);
+  await click('[data-timer-active] [data-action="timer-finish"]');
+  await waitNode(() => currentTimer().active === null && currentTimer().history[0]?.mode === 'stopwatch', 'stopwatch finished');
+  assert(currentTimer().history[0].label === '正计时界面测试' && currentTimer().history[0].durationSec >= 1 && currentTimer().history[0].dailyCheckin === false, 'finished stopwatch records label and accumulated duration without a check-in');
+  assert(goalV6().checkin.dates.length === 2, 'a linked stopwatch does not add another check-in date');
+  await waitFor(`!!document.getElementById('timerForm')`, 'timer form returns after finishing');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.timer-form')`, 'timer dialog closed after stopwatch');
+
+  // Pomodoro is a countdown with a tomato label; plain pomodoro never writes a goal's check-in.
+  await click('.board-toolbar [data-action="timer-open"]');
+  await waitFor(`!!document.getElementById('timerForm')`, 'timer dialog opened for pomodoro');
+  await click('[data-action="timer-mode"][data-value="pomodoro"]');
+  await waitFor(`document.getElementById('timerMinutes')?.value === '25' && document.getElementById('timerSeconds')?.value === '0'`, 'pomodoro defaults to 25 minutes');
+  assert(await evaluate(`!document.getElementById('timerDailyCheckin')`), 'plain pomodoro shows no daily check-in option');
+  await setTimerGoal(v6Goal.id);
+  await waitFor(`!!document.getElementById('timerDailyCheckin') && document.getElementById('timerDailyCheckin').checked === true`, 'check-in option defaults on for a goal that already uses daily check-in');
+  await waitFor(`[...document.getElementById('timerStep')?.options || []].some(option => option.value === ${JSON.stringify(v6Step.id)})`, 'pomodoro step link available');
+  await wait(250);
+  await screenshot('ui-12b-timer-pomodoro.png');
+  await setTimerGoal('');
+  await waitFor(`!document.getElementById('timerDailyCheckin')`, 'check-in option disappears for plain pomodoro');
+  await submit('timerForm', { minutes: '0', seconds: '2', label: '番茄钟界面测试' });
+  await waitNode(() => currentTimer().active?.mode === 'pomodoro' && currentTimer().active?.status === 'running', 'plain pomodoro active');
+  assert(currentTimer().active.goalId === null && currentTimer().active.dailyCheckin === false, 'plain pomodoro has no goal and no check-in choice');
+  await waitNode(() => currentTimer().active === null && currentTimer().history[0]?.mode === 'pomodoro', 'pomodoro auto-finished', 7000);
+  assert(currentTimer().history[0].completed === true && currentTimer().history[0].durationSec === 2 && currentTimer().history[0].dailyCheckin === false, 'pomodoro auto-finished and stayed a plain timer');
+  assert(goalV6().checkin.dates.length === 2, 'plain pomodoro leaves the linked goal check-in history untouched');
+  await waitFor(`!!document.getElementById('timerForm') && document.querySelector('.timer-history')?.textContent.includes('番茄钟界面测试')`, 'pomodoro history rendered');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.timer-form')`, 'timer dialog closed after pomodoro');
+
+  await click('.board-toolbar [data-action="timer-open"]');
+  await waitFor(`!!document.getElementById('timerForm')`, 'timer dialog opened for cancel');
+  await click('[data-action="timer-mode"][data-value="stopwatch"]');
+  await waitFor(`!document.getElementById('timerMinutes')`, 'stopwatch selected for cancel');
+  await submit('timerForm', { label: '取消界面测试' });
+  await waitNode(() => currentTimer().active?.mode === 'stopwatch', 'cancel test stopwatch active');
+  await waitFor(`!!document.querySelector('[data-timer-active]')`, 'cancel test timer card');
+  const historyBeforeCancel = currentTimer().history.length;
+  await click('[data-timer-active] [data-action="timer-cancel"]');
+  await waitNode(() => currentTimer().active === null, 'timer cancelled');
+  assert(currentTimer().history.length === historyBeforeCancel, 'cancelling a timer discards it without adding history');
+  await waitFor(`!!document.getElementById('timerForm')`, 'timer form returns after cancel');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.timer-form')`, 'timer dialog closed after cancel');
+
+  // 12. Deleting a goal from its detail dialog is confirmed, then can be undone.
+  await click(`article[data-goal="${v6Goal.id}"] .goal-title-btn`);
+  await waitFor(`!!document.querySelector('.detail-body [data-action="detail-delete-goal"]')`, 'detail dialog with delete button');
+  await click('[data-action="detail-delete-goal"]');
+  await waitNode(() => !currentPlan().goals.some(item => item.id === v6Goal.id), 'goal deleted from detail dialog');
+  await waitFor(`!document.querySelector('article[data-goal="${v6Goal.id}"]')`, 'deleted goal removed from board');
+  assert(true, 'a goal can be deleted from inside its detail dialog');
+  await click('.board-toolbar [data-action="undo"]');
+  await waitNode(() => currentPlan().goals.some(item => item.id === v6Goal.id), 'deleted goal restored by undo');
+  await waitFor(`!!document.querySelector('article[data-goal="${v6Goal.id}"]')`, 'restored goal rendered on board');
+  assert(currentPlan().goals.find(item => item.id === v6Goal.id).checkin.enabled === true, 'undo restores the deleted goal together with its check-in history');
+
+  // 12b. Timer history: delete one record, then clear the whole timer cache
+  //      from the selective cache dialog without touching goal check-ins.
+  await click('.board-toolbar [data-action="timer-open"]');
+  await waitFor(`!!document.getElementById('timerForm')`, 'timer dialog opened for history cleanup');
+  assert(currentTimer().history.length === 3, 'three timer sessions are available for history cleanup');
+  const checkinsBeforeCleanup = JSON.stringify(goalV6().checkin);
+  const removedSingle = await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.timer-history-item')].find(node => node.textContent.includes('倒计时界面测试'));
+    const remove = row?.querySelector('[data-action="timer-history-delete"]');
+    if (!remove) return false;
+    remove.click();
+    return true;
+  })()`);
+  assert(removedSingle, 'a timer history row exposes a single-record delete control');
+  await waitNode(() => currentTimer().history.length === 2 && !currentTimer().history.some(item => item.label === '倒计时界面测试'), 'single timer record deleted');
+  await waitFor(`document.querySelectorAll('.timer-history-item').length === 2`, 'timer history list refreshed after deleting one record');
+  assert(JSON.stringify(goalV6().checkin) === checkinsBeforeCleanup, 'deleting one timer record leaves goal check-in data untouched');
+  await wait(350);
+  await screenshot('ui-13-timer-history.png');
+  await click('[data-action="timer-history-clear"]');
+  await waitNode(() => currentTimer().history.length === 0, 'all timer history cleared directly');
+  assert(await evaluate(`!!document.getElementById('timerForm') && !document.getElementById('cacheForm')`), 'clear-all keeps the timer dialog open and does not open the cache dialog');
+  assert(JSON.stringify(goalV6().checkin) === checkinsBeforeCleanup, 'clearing timer history keeps goal check-in history intact');
+  await waitFor(`document.querySelector('.timer-history-block')?.textContent.includes('还没有计时记录')`, 'timer history shows its empty state after clear-all');
+  await wait(350);
+  await screenshot('ui-13b-timer-history-empty.png');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.modal-sheet')`, 'timer dialog closed after clear-all');
+
+  // 12c. The Settings cache dialog is selective: undo / activity / logs are
+  //      cleared independently while goals, notes and timer history stay.
+  await click('.board-toolbar [data-action="settings"]');
+  await waitFor(`!!document.getElementById('retentionDays') && !!document.querySelector('[data-action="open-cache"]')`, 'settings exposes clear cache');
+  await click('[data-action="open-cache"]');
+  await waitFor(`!!document.getElementById('cacheForm')`, 'selective cache dialog opened from settings');
+  const cacheSummary = await evaluate(`(() => ({
+    choices: [...document.querySelectorAll('[data-cache-choice]')].map(node => node.dataset.cacheChoice + ':' + node.checked),
+    disabled: document.getElementById('cacheClearBtn').disabled,
+  }))()`);
+  assert(cacheSummary.choices.join(',') === 'timerHistory:false,undoStack:false,history:false,logs:false' && cacheSummary.disabled, 'cache categories start unchecked and the clear button starts disabled');
+  const undoBeforeCleanup = currentPlan().undoStack.length;
+  const historyBeforeCleanup = currentPlan().history.length;
+  const logsBeforeCleanup = statSync(logFile).size;
+  assert(undoBeforeCleanup > 0 && historyBeforeCleanup > 0 && logsBeforeCleanup > 0, 'undo stack, activity trail and runtime log have data to clear');
+  await evaluate(`(() => { for (const key of ['undoStack', 'history', 'logs']) { const input = document.querySelector('[data-cache-choice="' + key + '"]'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); } return true; })()`);
+  assert(await evaluate(`!document.getElementById('cacheClearBtn').disabled`), 'selecting any cache category enables the clear button');
+  await submit('cacheForm', { undoStack: true, history: true, logs: true });
+  await waitNode(() => currentPlan().undoStack.length === 0 && currentPlan().history.length === 0, 'undo stack and activity trail cleared', 9000);
+  await waitFor(`!document.querySelector('.modal-sheet')`, 'cache dialog closed after clearing');
+  assert(goalV6() && JSON.stringify(goalV6().checkin) === checkinsBeforeCleanup, 'clearing caches keeps goal check-in history intact');
+  assert(currentPlan().goals.some(item => item.id === goal.id), 'clearing caches keeps other goals and their notes intact');
+  await waitFor(`document.querySelector('.board-toolbar [data-action="undo"]')?.disabled === true`, 'undo button disables after clearing its stack');
+  for (let attempt = 0; attempt < 30 && statSync(logFile).size >= logsBeforeCleanup; attempt += 1) await wait(100);
+  assert(statSync(logFile).size < logsBeforeCleanup, 'runtime log is truncated by the cache cleanup');
+
+  // 13. The top-bar entry opens the separate transparent floating ball. Its
+  //     skin can be switched live, clicking expands it, and the panel button restores the board.
+  await click('#ballModeBtn');
+  await waitNode(() => currentState().ballMode === true, 'floating-ball mode persisted');
+  let ballTarget = null;
+  for (let attempt = 0; attempt < 50 && !ballTarget; attempt += 1) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      ballTarget = list.find(item => item.type === 'page' && item.webSocketDebuggerUrl !== target.webSocketDebuggerUrl);
+    } catch { /* window is switching */ }
+    if (!ballTarget) await wait(150);
+  }
+  assert(Boolean(ballTarget), 'floating-ball mode opens a separate renderer window');
+  const ballSocket = new WebSocket(ballTarget.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ballSocket.addEventListener('open', resolve, { once: true });
+    ballSocket.addEventListener('error', reject, { once: true });
+  });
+  let ballNextId = 0;
+  const ballPending = new Map();
+  ballSocket.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    if (message.id && ballPending.has(message.id)) {
+      const handlers = ballPending.get(message.id);
+      ballPending.delete(message.id);
+      if (message.error) handlers.reject(new Error(message.error.message));
+      else handlers.resolve(message.result);
+    }
+  });
+  const ballSend = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ballNextId += 1;
+    ballPending.set(id, { resolve, reject });
+    ballSocket.send(JSON.stringify({ id, method, params }));
+  });
+  await ballSend('Runtime.enable');
+  await ballSend('Page.enable');
+  const ballEvaluate = async expression => {
+    const result = await ballSend('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || 'ball evaluate failed');
+    return result.result?.value;
+  };
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const state = await ballSend('Runtime.evaluate', {
+      expression: `({ ball: document.getElementById('ballRoot')?.getAttribute('aria-hidden'), body: document.body.classList.contains('is-ball-mode'), time: /^\\d{2}:\\d{2}$/.test(document.getElementById('ballTime')?.textContent || '') })`,
+      returnByValue: true,
+    });
+    if (state.result?.value?.ball === 'false' && state.result.value.body && state.result.value.time) break;
+    await wait(150);
+  }
+  const ballState = await ballSend('Runtime.evaluate', {
+    expression: `({ ball: document.getElementById('ballRoot')?.getAttribute('aria-hidden'), body: document.body.classList.contains('is-ball-mode'), time: /^\\d{2}:\\d{2}$/.test(document.getElementById('ballTime')?.textContent || '') })`,
+    returnByValue: true,
+  });
+  assert(ballState.result.value.ball === 'false' && ballState.result.value.body && ballState.result.value.time, 'ball renderer shows the compact clock ball');
+  const ballLook = async () => ballEvaluate(`(() => {
+    const compact = document.getElementById('ballCompact');
+    const layers = ['html', 'body', 'ballRoot', 'ballCompact'].map(id => {
+      const node = id === 'html' ? document.documentElement : (id === 'body' ? document.body : document.getElementById(id));
+      const style = getComputedStyle(node);
+      return { id, background: style.backgroundColor, image: style.backgroundImage };
+    });
+    return {
+      skin: compact.dataset.skin,
+      artNodes: document.querySelectorAll('.ball-art, .dfy-whale, .ball-art-bubble, .ball-hug-hands').length,
+      layers,
+      width: compact.getBoundingClientRect().width,
+      ringShadow: getComputedStyle(document.getElementById('ballRing')).boxShadow,
+    };
+  })()`);
+  let look = await ballLook();
+  assert(look.skin === 'orb', 'the floating ball uses the single minimal orb style');
+  assert(look.artNodes === 0, 'the old Dafeiyu and bubble-planet artwork is no longer rendered');
+  assert(look.layers.every(layer => layer.background === 'rgba(0, 0, 0, 0)' && layer.image === 'none'), 'the floating-ball window and its outer layers are transparent');
+  assert(look.ringShadow === 'none', 'the compact floating ball paints no rectangular shadow behind its ring');
+  await wait(700);
+  const ballShot = await ballSend('Page.captureScreenshot', { format: 'png' });
+  const compactAlpha = alphaStats(Buffer.from(ballShot.data, 'base64'));
+  assert(compactAlpha.borderMax === 0 && compactAlpha.transparentRatio > 0.3, `the compact orb has fully transparent edges and transparent corners (border alpha ${compactAlpha.borderMax}, ${Math.round(compactAlpha.transparentRatio * 100)}% fully transparent)`);
+  writeFileSync(join(captureDir, 'ui-15-ball.png'), Buffer.from(ballShot.data, 'base64'));
+  console.log('capture - ui-15-ball.png');
+  await ballEvaluate(`window.planBoard.window.preferences({ ballStyle: 'fish' })`);
+  await wait(160);
+  look = await ballLook();
+  assert(look.skin === 'orb' && !Object.prototype.hasOwnProperty.call(currentState(), 'ballStyle'), 'the retired skin preference is ignored and the single orb stays');
+  const ballHit = await ballSend('Runtime.evaluate', {
+    expression: `(() => { const r = document.querySelector('.ball-face').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+    returnByValue: true,
+  });
+  const bx = ballHit.result.value.x;
+  const by = ballHit.result.value.y;
+  await ballSend('Input.dispatchMouseEvent', { type: 'mouseMoved', x: bx, y: by });
+  await ballSend('Input.dispatchMouseEvent', { type: 'mousePressed', x: bx, y: by, button: 'left', clickCount: 1 });
+  await ballSend('Input.dispatchMouseEvent', { type: 'mouseReleased', x: bx, y: by, button: 'left', clickCount: 1 });
+  let expandedBall = null;
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const state = await ballSend('Runtime.evaluate', {
+      expression: `({ expanded: document.getElementById('ballRoot').classList.contains('is-expanded'), width: window.innerWidth, panel: document.getElementById('ballExpanded').getBoundingClientRect().height })`,
+      returnByValue: true,
+    });
+    expandedBall = state.result?.value || null;
+    if (expandedBall?.expanded && expandedBall.width >= 280 && expandedBall.panel > 50) break;
+    await wait(30);
+  }
+  assert(expandedBall?.expanded && expandedBall.width >= 280 && expandedBall.panel > 50, 'clicking the compact ball expands it into an interactive panel');
+  const expandedShadow = await ballEvaluate(`getComputedStyle(document.getElementById('ballExpanded')).boxShadow`);
+  assert(expandedShadow === 'none', 'the expanded floating card paints no rectangular shadow outside its rounded panel');
+  const expandedShot = await ballSend('Page.captureScreenshot', { format: 'png' });
+  const expandedAlpha = alphaStats(Buffer.from(expandedShot.data, 'base64'));
+  assert(expandedAlpha.borderMax === 0 && expandedAlpha.transparentRatio > 0.05, `the expanded floating panel keeps every window edge fully transparent (border alpha ${expandedAlpha.borderMax}, ${Math.round(expandedAlpha.transparentRatio * 100)}% fully transparent)`);
+  writeFileSync(join(captureDir, 'ui-15b-ball-expanded.png'), Buffer.from(expandedShot.data, 'base64'));
+  console.log('capture - ui-15b-ball-expanded.png');
+  await ballSend('Runtime.evaluate', { expression: `setTimeout(() => document.getElementById('ballPanelBtn').click(), 60); true` });
+  await waitNode(() => currentState().ballMode === false, 'ball panel button exits ball mode');
+  try { ballSocket.close(); } catch { /* ball window already closed */ }
+  await waitFor(`!document.body.classList.contains('is-ball-mode') && !!document.querySelector('.board-toolbar')`, 'board restored after ball mode');
+  await wait(300);
+  await screenshot('ui-16-board-after-ball.png');
+  assert(true, 'the floating ball can switch back to the full board');
 
   console.log('ALL UI CHECKS PASSED');
 }

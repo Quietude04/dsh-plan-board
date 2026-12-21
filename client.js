@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
         ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       });
       let data;
-      try { data = await response.json(); } catch { throw new Error('规划台服务不可用，请确认插件已启用并重启 DSH。'); }
+      try { data = await response.json(); } catch { throw new Error('日行服务不可用，请确认插件已启用并重启 DSH。'); }
       if (!response.ok || data.ok === false) throw new Error(data.error || `操作失败（${response.status}）`);
       return data;
     }
@@ -140,7 +140,7 @@ window.__ModuleLoader__.load({
           const next = await request('/state');
           if (alive.current) { setState(next); setError(''); }
         } catch (caught) {
-          if (alive.current) setError(caught.message || '规划台加载失败。');
+          if (alive.current) setError(caught.message || '日行加载失败。');
         }
       }, []);
 
@@ -172,7 +172,7 @@ window.__ModuleLoader__.load({
       if (!state) {
         return h('div', { style: { height: '100%', overflow: 'auto', background: C.bg, color: C.text, padding: 28 } },
           h('div', { style: { maxWidth: 920, margin: '0 auto' } },
-            error ? h('div', { style: cardStyle({ color: C.danger }) }, `${error} `, h('button', { onClick: load, style: buttonStyle(false, false) }, '重试')) : h('div', { style: { color: C.muted, fontSize: 13 } }, '正在读取规划台…')));
+            error ? h('div', { style: cardStyle({ color: C.danger }) }, `${error} `, h('button', { onClick: load, style: buttonStyle(false, false) }, '重试')) : h('div', { style: { color: C.muted, fontSize: 13 } }, '正在读取日行…')));
       }
 
       const next = state.derivedNext;
@@ -204,7 +204,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', gap: 11, alignItems: 'center', minWidth: 0 } },
               h('div', { style: { display: 'grid', placeItems: 'center', width: 38, height: 38, flexShrink: 0, borderRadius: 11, background: C.accent, color: '#fff' } }, icon(23)),
               h('div', { style: { minWidth: 0 } },
-                h('h1', { style: { margin: 0, fontSize: 20, fontWeight: 680, lineHeight: 1.35, letterSpacing: '0.02em' } }, '规划台'),
+                h('h1', { style: { margin: 0, fontSize: 20, fontWeight: 680, lineHeight: 1.35, letterSpacing: '0.02em' } }, '日行'),
                 h('div', { style: { marginTop: 3, fontSize: 12.5, color: C.muted, lineHeight: 1.6 } }, '把主规划对话里的打算，变成看得见的进度。'))),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
               h('button', { type: 'button', onClick: () => load(), disabled: Boolean(busy), style: buttonStyle(false, Boolean(busy)) }, '刷新'),
@@ -279,7 +279,7 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply(ctx) {
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-plan-board' }, Page));
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-plan-board', order: 46, label: '规划台' }, NavIcon));
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-plan-board', order: 46, label: '日行' }, NavIcon));
       },
     };
   },

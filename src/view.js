@@ -6,6 +6,38 @@ export function progressOf(goal) {
   return { done, total, ratio: total === 0 ? 0 : done / total };
 }
 
+export function localDateKey(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function dayNumber(key) {
+  return Date.UTC(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, Number(key.slice(8, 10))) / 86400000;
+}
+
+export function checkinStats(goal, today = localDateKey()) {
+  const dates = [...new Set(Array.isArray(goal.checkin?.dates) ? goal.checkin.dates : [])].sort();
+  if (dates.length === 0) return { total: 0, currentStreak: 0, longestStreak: 0, checkedToday: false };
+  const days = dates.map(dayNumber);
+  let longest = 1;
+  let run = 1;
+  for (let i = 1; i < days.length; i++) {
+    run = days[i] === days[i - 1] + 1 ? run + 1 : 1;
+    if (run > longest) longest = run;
+  }
+  const set = new Set(days);
+  const todayNumber = dayNumber(today);
+  let cursor = set.has(todayNumber) ? todayNumber : todayNumber - 1;
+  let current = 0;
+  while (set.has(cursor)) {
+    current++;
+    cursor--;
+  }
+  return { total: dates.length, currentStreak: current, longestStreak: longest, checkedToday: set.has(todayNumber) };
+}
+
 export function deriveNext(data) {
   const active = data.goals.filter(goal => goal.status === 'active');
   const focus = data.focus || { goalId: null, stepId: null, note: '' };
@@ -116,7 +148,9 @@ export function statsOf(data) {
   };
 }
 
-export function publicGoal(goal) {
+export function publicGoal(goal, today = localDateKey()) {
+  const checkin = goal.checkin && typeof goal.checkin === 'object' ? goal.checkin : { enabled: false, dates: [], startedOn: null };
+  const dates = Array.isArray(checkin.dates) ? [...new Set(checkin.dates)].sort() : [];
   return {
     id: goal.id,
     horizon: goal.horizon,
@@ -138,6 +172,12 @@ export function publicGoal(goal) {
       createdAt: note.createdAt || null,
       updatedAt: note.updatedAt || null,
     })),
+    checkin: {
+      enabled: checkin.enabled === true,
+      dates,
+      startedOn: checkin.startedOn || null,
+      ...checkinStats({ checkin: { dates } }, today),
+    },
     progress: progressOf(goal),
     steps: goal.steps.map(step => ({
       id: step.id,
@@ -161,7 +201,7 @@ export function summarize(data, sessionId, extra = {}) {
     stats: statsOf(data),
     settings: data.settings,
     cleanup: data.cleanup,
-    goals: data.goals.map(publicGoal),
+    goals: data.goals.map(goal => publicGoal(goal)),
     undoCount: data.undoStack.length,
     ...extra,
   };

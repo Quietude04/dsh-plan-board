@@ -12,7 +12,7 @@ test('data and runtime locations live under the app-owned AppData directories', 
   assert.equal(legacyDataRoot('C:\\Users\\me'), 'C:\\Users\\me\\.dsh\\storages\\dsh-plan-board');
 });
 
-test('first migration copies portable data, enables startup with Windows, and never overwrites newer files', async t => {
+test('first migration copies portable data and saved settings without force-enabling login autostart', async t => {
   const temp = await mkdtemp(join(tmpdir(), 'dsh-plan-board-migrate-'));
   t.after(async () => { await rm(temp, { recursive: true, force: true }); });
   const oldRoot = join(temp, 'old');
@@ -26,7 +26,7 @@ test('first migration copies portable data, enables startup with Windows, and ne
   const result = migrateLegacyData(newRoot, oldRoot);
   assert.equal(result.migrated, true);
   assert.equal(await readFile(join(newRoot, 'plan.json'), 'utf8'), '{"format":1,"marker":"old"}');
-  assert.deepEqual(JSON.parse(await readFile(join(newRoot, 'settings.json'), 'utf8')), { autoWithDSH: true, autostart: true });
+  assert.deepEqual(JSON.parse(await readFile(join(newRoot, 'settings.json'), 'utf8')), { autoWithDSH: true, autostart: false });
   assert.equal(await readFile(join(newRoot, 'widget-state.json'), 'utf8'), '{"theme":"dark"}');
   await assert.rejects(readFile(join(newRoot, 'widget-profile'), 'utf8'), { code: 'ENOENT' });
 
@@ -43,6 +43,8 @@ test('the desktop shortcut script receives the data root separately and quotes i
   const manager = await readFile(new URL('../src/widget-manager.js', import.meta.url), 'utf8');
   assert.match(vbs, /If a\.Count < 4 Then WScript\.Quit 2/);
   assert.ok(vbs.includes('sc.Arguments = "--data-root=""" & a(1) & """"'));
-  assert.ok(manager.includes("runWscript(SHORTCUT_VBS, [targetExe, this.root, this.appDir, 'DSH 规划台'])"));
+  assert.ok(manager.includes("runWscript(SHORTCUT_VBS, [targetExe, this.root, this.appDir, 'DSH 日行'])"));
+  assert.ok(manager.includes("join(desktop, 'DSH 日行.lnk')"));
+  assert.ok(manager.includes("join(desktop, 'DSH 规划台.lnk')"), 'the old shortcut name is retained only for cleanup on upgrade');
   assert.ok(!manager.includes('const dataArg = `--data-root='));
 });

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>规划台</title>
+  <title>日行</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -18,12 +18,19 @@
           </svg>
         </div>
         <div class="brand-copy">
-          <div class="brand-title">规划台</div>
+          <div class="brand-title">日行</div>
           <div class="brand-meta" id="syncText">正在读取…</div>
         </div>
       </div>
       <div class="window-actions">
-        <button class="icon-btn" id="themeBtn" type="button" aria-label="打开外观设置" title="外观设置">
+        <button class="icon-btn" id="ballModeBtn" type="button" aria-label="收成悬浮球" title="收成桌面悬浮球">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="7.6"/>
+            <path d="M12 8.2V12l2.7 1.7"/>
+            <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="themeBtn" type="button" aria-label="切换系统主题，当前跟随系统" title="主题：跟随系统（点击切换）">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="8.3"/>
             <path d="M12 3.7a8.3 8.3 0 0 1 0 16.6z" fill="currentColor" stroke="none"/>
@@ -54,6 +61,29 @@
       <span class="footer-status"><span class="status-dot" id="statusDot"></span><span id="footerText">独立运行中 · 关掉 DSH 也会显示</span></span>
       <span class="footer-updated" id="updatedText">尚无记录</span>
     </footer>
+  </div>
+  <div id="ballRoot" class="ball-root" aria-hidden="true">
+    <button type="button" class="ball-compact" id="ballCompact" data-skin="orb" aria-label="展开日行" title="点击展开 · 按住拖动">
+      <div class="ball-ring" id="ballRing">
+        <div class="ball-face">
+          <span class="ball-mini" id="ballMini">日行</span>
+          <strong class="ball-time" id="ballTime">21:43</strong>
+          <span class="ball-sub" id="ballSub">12/21 周日</span>
+        </div>
+      </div>
+    </button>
+    <div class="ball-expanded" id="ballExpanded">
+      <div class="ball-exp-main">
+        <span class="ball-exp-kicker" id="ballExpTitle">日行</span>
+        <strong class="ball-exp-time" id="ballExpTime">21:43</strong>
+        <span class="ball-exp-sub" id="ballExpSub">12月21日 周日</span>
+        <span class="ball-exp-task" id="ballExpTask">还没有下一步，点开面板规划一下。</span>
+      </div>
+      <div class="ball-exp-actions">
+        <button class="ball-btn primary" id="ballMainBtn" type="button" data-ball-action="timer">开始计时</button>
+        <button class="ball-btn" id="ballPanelBtn" type="button" data-ball-action="panel">打开面板</button>
+      </div>
+    </div>
   </div>
   <script src="renderer.js" defer></script>
 </body>

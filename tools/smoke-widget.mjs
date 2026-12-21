@@ -18,7 +18,7 @@ process.env.DSH_PLAN_BOARD_ELECTRON = electron;
 const store = new PlanStore(join(smokeRoot, 'plan.json'));
 await store.mutateTool('smoke-session', 'goal.add', {
   horizon: 'short',
-  title: '把「规划台」真正用起来',
+  title: '把「日行」真正用起来',
   why: '想把最近想做的事和已完成的事放在一个随时能看到的地方。',
   targetDate: '2026-12-31',
   steps: ['新开一个专门聊规划的对话', '和 DSH 说说最近想做的事', '在桌面挂件上确认下一步'],

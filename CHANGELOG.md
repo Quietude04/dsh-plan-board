@@ -2,6 +2,44 @@
 
 All notable changes to **dsh-plan-board** are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.6.0 - 2026-12-22
+
+### Added
+
+- Daily check-ins are now part of the focus timer instead of a permanent control on every long-term goal. A normal long-term goal can proceed by steps with no check-in UI. Starting a countdown or pomodoro for a chosen long-term goal offers "also add this session to the goal's daily check-ins when it ends" (pre-ticked when that goal already has check-ins enabled). Finishing writes that day's check-in and enables check-ins when needed; cancel, plain timing, and stopwatch sessions never add a check-in. Cards show only the check-in day count; details show current streak, longest streak, total check-ins, and the recent 8-week calendar only for goals with check-ins enabled or history. Past dates can still be backfilled or removed (future dates are blocked), and check-ins can be turned off without losing history.
+- Built-in focus timer with countdown, stopwatch, and pomodoro modes. Countdowns and pomodoros support 5 / 15 / 25 / 45 / 60 minute presets or a custom duration down to the second; pomodoro defaults to 25 minutes and auto-saves at zero. Timers can be paused, resumed, ended and saved, or cancelled. Start with pure timing, or link a goal and an optional unfinished step; history records mode, optional goal/step, label, time range, duration, outcome, and the daily check-in choice. Finishing never ticks a step or completes a goal. Older timer records can be deleted individually, or all at once with "Clear all"; these controls stay out of the way until a completed record exists.
+- Focus statistics in goal details for goals with linked timer records: session count, total focus time, active days, a 7-day bar chart, and recent sessions. Statistics refresh when a timer finishes or a check-in changes.
+- A click-to-expand floating ball in its own transparent window, with a direct button in the top bar. It is now a single Minimal Ring design; the earlier character and bubble skins have been removed, and saved legacy skin preferences are ignored. The compact ball shows remaining countdown time or elapsed stopwatch time, and clicking it expands view timer, start timer, and open board actions. Drag anywhere on the compact ball to move it.
+- Top-edge auto-hide docking for the full widget, enabled by default and configurable in Settings. After the board is dragged to the top edge and released or the pointer moves away, the window slides quickly and completely above the screen edge and peeks back when the pointer reaches the top edge; no strip remains on screen. While docked or peeking, the board is always topmost even if the user had not pinned it, so other windows cannot cover the reveal edge; leaving the dock restores the saved pin preference. Times continue running and saving while docked.
+- "Clear cache…" in Settings with independent categories for timer history, undo entries, activity history, and run logs. Clearing cache never touches goals, steps, advice, notes, or daily check-ins.
+- A lightweight progress header: the summary line shows only how many goals are active, with a right-aligned, horizontally scrolling piece of encouragement beside it. The encouragement pool now has 30 sentences and clicking the line switches to the next one; per-card step progress stays on the cards.
+- Goal deletion from the detail dialog, with an undo toast and full restore of steps, notes, and check-in history.
+- New unit coverage for goal deletion, check-in storage and statistics, retention interaction, the configurable undo depth, legacy migration defaults, timer record deletion and clearing history, selective cache clearing, the dock topmost policy, and the timer model including pomodoro and the daily check-in flag; 40 Node unit tests in total. The real-widget UI check now covers settings, timer modes, daily check-in integration, focus statistics, timer record maintenance, cache clearing, deletion, undo, and the floating ball.
+
+### Changed
+
+- Renamed the user-facing brand to **日行** (**Onward** in English) across the desktop widget, DSH page, window titles, plugin metadata, assistant guidance, desktop shortcut, and documentation. The English name is an English word chosen for its similar feeling of steady forward movement, not a transliteration. The package name, `PlanBoard.exe`, application data folders, and startup helper keep their original internal names so existing data and upgrades continue to work. On upgrade the desktop shortcut is recreated as `DSH 日行.lnk` and the previous shortcut is removed automatically.
+- The healthy startup status line now reads `已连接主对话 · 前方道路拥堵，但您仍在最优路线上` when the primary conversation is bound and the check finds nothing to report. Other statuses and fallback wording follow the same 日行 brand.
+- Undo stack limit now defaults to 5 entries (previously 20) and can be changed from 1 to 20 in Settings.
+- The Settings dialog now includes the top-edge docking switch, undo depth, startup-sync switch, and cache clearing, plus the existing retention, default-horizon, completion-prompt, version, and data-folder controls. The floating-ball switch lives in the top bar rather than Settings, and the duplicate ball-style selector has been removed. Appearance holds only the theme and accent colour; the top-bar theme button cycles directly through follow-system, light, and dark.
+- The completion prompt copy is shorter: "还没" suppresses repeat prompts only for the same step set, and manual completion remains available at any time.
+- Timer state and history are stored separately in `timer.json`; each timer record carries its daily check-in choice, and check-in data stays on the goal in `plan.json`.
+- "Clear all" in the timer dialog now clears only the timer history immediately, keeps the timer dialog open, and never opens the selective Clear cache dialog. Settings → Clear cache still offers all four cache categories separately.
+- README, English README, and screenshots document the new check-in, timer, floating-ball, and docking features.
+
+### Fixed
+
+- Modal dialogs no longer close when clicking a select, date input, or other non-button control inside them; only buttons with an explicit action close the modal.
+- Timer auto-completion, linked daily check-in, and pause state survive widget restarts and DSH reconnects; timers tick in the main process even when the ball or board is hidden, and a missed finish is processed when the board reopens.
+- The floating ball window is now genuinely transparent on every launch frame, including the first paint. The compact ball can be dragged from any point, remembers its position after the expanded card is dragged, and no longer jumps back on collapse.
+- Goal and step edit dialogs now save against the version they opened with, so a stale edit keeps the dialog open and reports a conflict instead of silently overwriting newer data.
+- The startup check can be turned off in Settings; a disabled choice survives restarts. Legacy data migration no longer forces Windows sign-in autostart back on after the user has changed it.
+- A paused goal no longer offers "Do this now"; new goals always start as active, and their status can be changed after creation.
+
+### Notes
+
+- Released on 2026-12-22 after user acceptance. This version has passed 40 unit tests, syntax checks, and the real-widget UI check locally. GitHub Actions repeats the checks on a Windows runner for tag `v0.6.0`.
+
 ## 0.5.0 - 2026-12-21
 
 ### Added

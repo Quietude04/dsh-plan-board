@@ -1,13 +1,30 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, callback) {
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld('planBoard', {
   readPlan: () => ipcRenderer.invoke('plan:read'),
   action: (action, args) => ipcRenderer.invoke('plan:action', action, args),
   undo: () => ipcRenderer.invoke('plan:undo'),
-  onPlan: callback => {
-    const listener = (_event, payload) => callback(payload);
-    ipcRenderer.on('plan:update', listener);
-    return () => ipcRenderer.removeListener('plan:update', listener);
+  onPlan: callback => subscribe('plan:update', callback),
+  timer: {
+    get: () => ipcRenderer.invoke('timer:get'),
+    start: options => ipcRenderer.invoke('timer:start', options),
+    pause: () => ipcRenderer.invoke('timer:pause'),
+    resume: () => ipcRenderer.invoke('timer:resume'),
+    finish: () => ipcRenderer.invoke('timer:finish'),
+    cancel: () => ipcRenderer.invoke('timer:cancel'),
+    historyDelete: id => ipcRenderer.invoke('timer:history-delete', id),
+    historyClear: () => ipcRenderer.invoke('timer:history-clear'),
+    onChanged: callback => subscribe('timer:changed', callback),
+    onCompleted: callback => subscribe('timer:completed', callback),
+  },
+  cache: {
+    clear: options => ipcRenderer.invoke('cache:clear', options),
   },
   window: {
     state: () => ipcRenderer.invoke('window:state'),
@@ -15,13 +32,12 @@ contextBridge.exposeInMainWorld('planBoard', {
     cycleTheme: () => ipcRenderer.invoke('window:cycle-theme'),
     appearance: patch => ipcRenderer.invoke('window:appearance', patch),
     preferences: patch => ipcRenderer.invoke('window:preferences', patch),
+    setBall: enabled => ipcRenderer.invoke('window:set-ball', { enabled: Boolean(enabled) }),
+    ballToggle: () => ipcRenderer.invoke('window:ball-toggle'),
+    ballDrag: phase => ipcRenderer.invoke('window:ball-drag', phase),
     openDataFolder: () => ipcRenderer.invoke('window:open-data-folder'),
     minimize: () => ipcRenderer.invoke('window:minimize'),
     close: () => ipcRenderer.invoke('window:close'),
-    onChanged: callback => {
-      const listener = (_event, payload) => callback(payload);
-      ipcRenderer.on('window:changed', listener);
-      return () => ipcRenderer.removeListener('window:changed', listener);
-    },
+    onChanged: callback => subscribe('window:changed', callback),
   },
 });

@@ -254,6 +254,10 @@ test('v0.3 files load in place: retention defaults, completed time is backfilled
   assert.equal(loaded.goals[0].completedAt, at);
   assert.equal(loaded.stats.completedGoals, 1);
   assert.equal(loaded.stats.achievementGoals, 0);
+  assert.deepEqual(loaded.goals[0].checkin, {
+    enabled: false, dates: [], startedOn: null,
+    total: 0, currentStreak: 0, longestStreak: 0, checkedToday: false,
+  });
 
   const favorite = await store.mutateTool('old-session', 'goal.update', { goalId: 'g1', expectedVersion: 1, favorite: true });
   assert.equal(favorite.goals[0].favorite, true);
@@ -402,4 +406,164 @@ test('completion snooze needs every step done, survives ticks and title edits, a
   await store.mutateUi('goal.update', { goalId: 'g1', expectedVersion: 11, status: 'active' });
   summary = await store.summary('s1');
   assert.equal(summary.goals[0].completionPromptDismissedFor, '');
+});
+
+test('undo keeps only the latest five edits', async t => {
+  const { store } = await fixture(t);
+  const created = await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '第 0 版', steps: ['第一步'] });
+  let version = created.goals[0].version;
+  for (let index = 1; index <= 6; index++) {
+    const updated = await store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: version, title: `第 ${index} 版` });
+    version = updated.goals[0].version;
+  }
+  assert.equal((await store.viewForUi()).undoCount, 5);
+
+  for (const expected of ['第 5 版', '第 4 版', '第 3 版', '第 2 版', '第 1 版']) {
+    const undone = await store.undo('ui');
+    assert.equal(undone.goals[0].title, expected);
+  }
+  assert.equal((await store.viewForUi()).undoCount, 0);
+  await rejectsWith(store.undo('ui'), /没有可以撤销/);
+});
+
+test('cache cleanup removes only the selected undo and activity data and keeps every goal intact', async t => {
+  const { store } = await fixture(t);
+  const created = await store.mutateTool('s1', 'goal.add', { horizon: 'long', title: '初始目标', steps: ['第一步'] });
+  let version = created.goals[0].version;
+  for (let index = 1; index <= 3; index++) {
+    const updated = await store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: version, title: `名称 ${index}` });
+    version = updated.goals[0].version;
+  }
+  const before = structuredClone(await store.load());
+  assert.ok(before.undoStack.length > 0);
+  assert.ok(before.history.length > 0);
+
+  const noop = await store.clearCache({});
+  assert.deepEqual(noop.removed, { undoStack: 0, history: 0 });
+  assert.equal(noop.revision, before.revision, 'nothing selected leaves the file untouched');
+
+  const undoOnly = await store.clearCache({ undoStack: true });
+  assert.equal(undoOnly.removed.undoStack, before.undoStack.length);
+  assert.equal(undoOnly.historyCount, before.history.length);
+  assert.equal(undoOnly.revision, before.revision + 1);
+  const afterUndo = await store.load();
+  assert.deepEqual(afterUndo.goals, before.goals, 'goals and check-in history survive');
+  assert.deepEqual(afterUndo.history, before.history);
+  await rejectsWith(store.undo('ui'), /没有可以撤销/);
+
+  const historyOnly = await store.clearCache({ history: true });
+  assert.equal(historyOnly.removed.undoStack, 0);
+  assert.equal(historyOnly.removed.history, before.history.length);
+  const afterHistory = await store.load();
+  assert.deepEqual(afterHistory.goals, before.goals);
+  assert.deepEqual(afterHistory.history, []);
+  assert.equal(afterHistory.revision, before.revision + 2);
+  assert.equal(afterHistory.updatedAt >= before.updatedAt, true);
+});
+
+test('undo limit is configurable from 1 to 20 and trims old snapshots immediately', async t => {
+  const { store } = await fixture(t);
+  const created = await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '第 0 版', steps: ['第一步'] });
+  let version = created.goals[0].version;
+  for (let index = 1; index <= 6; index++) {
+    const updated = await store.mutateTool('s1', 'goal.update', { goalId: 'g1', expectedVersion: version, title: `第 ${index} 版` });
+    version = updated.goals[0].version;
+  }
+  assert.equal((await store.viewForUi()).undoCount, 5);
+  const changed = await store.mutateUi('settings.update', { undoLimit: 2 });
+  assert.equal(changed.settings.undoLimit, 2);
+  assert.equal((await store.viewForUi()).undoCount, 2);
+  // Changing a setting is itself undoable, so the first undo restores the
+  // previous undo limit together with the state that existed when it changed.
+  const undone = await store.undo('ui');
+  assert.equal(undone.goals[0].title, '第 6 版');
+  assert.equal(undone.settings.undoLimit, 5);
+  const undoneAgain = await store.undo('ui');
+  assert.equal(undoneAgain.goals[0].title, '第 5 版');
+  await rejectsWith(store.undo('ui'), /没有可以撤销/);
+  await rejectsWith(store.mutateUi('settings.update', { undoLimit: 21 }), /1.?20|撤销/);
+  await rejectsWith(store.mutateUi('settings.update', { undoLimit: 0 }), /1.?20|撤销/);
+  await rejectsWith(store.mutateUi('settings.update', { undoLimit: 1.5 }), /1.?20|撤销|整数/);
+});
+
+test('any goal can be deleted and restored with undo', async t => {
+  const { store } = await fixture(t);
+  await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '短期目标', steps: ['做事'] });
+  await store.mutateTool('s1', 'goal.add', { horizon: 'long', title: '长期目标', steps: ['坚持'] });
+  await store.mutateUi('goal.update', { goalId: 'g1', expectedVersion: 1, status: 'done' });
+  await store.mutateUi('goal.update', { goalId: 'g2', expectedVersion: 1, status: 'dropped' });
+
+  const first = await store.mutateUi('goal.delete', { goalId: 'g1', expectedVersion: 2 });
+  assert.deepEqual((await store.summary('s1')).goals.map(goal => goal.id), ['g2']);
+  assert.deepEqual(first.removed, { goalId: 'g1', title: '短期目标', horizon: 'short', status: 'done', version: 2 });
+
+  await store.mutateUi('goal.delete', { goalId: 'g2', expectedVersion: 2 });
+  assert.deepEqual((await store.summary('s1')).goals, []);
+
+  const restoredSecond = await store.undo('ui');
+  assert.deepEqual(restoredSecond.goals.map(goal => goal.id), ['g2']);
+  assert.equal(restoredSecond.goals[0].status, 'dropped');
+  const restoredFirst = await store.undo('ui');
+  assert.deepEqual(restoredFirst.goals.map(goal => goal.id).sort(), ['g1', 'g2']);
+  assert.equal(restoredFirst.goals.find(goal => goal.id === 'g1').status, 'done');
+});
+
+test('daily check-in requires a long goal, validates dates, is idempotent, keeps history and is undoable', async t => {
+  const { store } = await fixture(t);
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  await store.mutateTool('s1', 'goal.add', { horizon: 'short', title: '短期目标', steps: ['做事'] });
+  await rejectsWith(store.mutateUi('checkin.enable', { goalId: 'g1', expectedVersion: 1 }), /只有长期目标/);
+  await store.mutateTool('s1', 'goal.add', { horizon: 'long', title: '每天阅读', steps: ['读十页'] });
+  await rejectsWith(store.mutateUi('checkin.set', { goalId: 'g2', expectedVersion: 1, checked: true, date: today }), /请先开启/);
+
+  const goal = async () => (await store.viewForUi()).goals.find(item => item.id === 'g2');
+  await store.mutateUi('checkin.enable', { goalId: 'g2', expectedVersion: 1 });
+  let current = await goal();
+  assert.equal(current.checkin.enabled, true);
+  assert.equal(current.version, 2);
+  assert.match(current.checkin.startedOn, /^\d{4}-\d{2}-\d{2}$/);
+  const startedOn = current.checkin.startedOn;
+  const undoCount = (await store.viewForUi()).undoCount;
+  await store.mutateUi('checkin.enable', { goalId: 'g2', expectedVersion: 2 });
+  current = await goal();
+  assert.equal(current.version, 2);
+  assert.equal((await store.viewForUi()).undoCount, undoCount);
+
+  await rejectsWith(store.mutateUi('checkin.set', { goalId: 'g2', expectedVersion: 2, date: '2999-01-01', checked: true }), /未来/);
+  await rejectsWith(store.mutateUi('checkin.set', { goalId: 'g2', expectedVersion: 2, date: '2026-02-30', checked: true }), /日期/);
+  const checked = await store.mutateUi('checkin.set', { goalId: 'g2', expectedVersion: 2, date: today, checked: true });
+  current = await goal();
+  assert.equal(checked.checkin.checked, true);
+  assert.equal(current.checkin.checkedToday, true);
+  assert.equal(current.checkin.currentStreak, 1);
+  assert.equal(current.checkin.total, 1);
+  assert.deepEqual(current.checkin.dates, [today]);
+  assert.equal(current.version, 3);
+  await store.mutateUi('checkin.set', { goalId: 'g2', expectedVersion: 3, date: today, checked: true });
+  current = await goal();
+  assert.equal(current.version, 3);
+  await store.mutateUi('checkin.set', { goalId: 'g2', expectedVersion: 3, date: today, checked: false });
+  current = await goal();
+  assert.deepEqual(current.checkin.dates, []);
+  assert.equal(current.version, 4);
+  await store.mutateUi('checkin.set', { goalId: 'g2', expectedVersion: 4, date: today, checked: true });
+  current = await goal();
+  assert.equal(current.version, 5);
+
+  await store.mutateUi('goal.update', { goalId: 'g2', expectedVersion: 5, horizon: 'short' });
+  current = await goal();
+  assert.equal(current.checkin.enabled, false);
+  assert.deepEqual(current.checkin.dates, [today]);
+  await rejectsWith(store.mutateUi('checkin.enable', { goalId: 'g2', expectedVersion: 6 }), /只有长期目标/);
+  await store.mutateUi('goal.update', { goalId: 'g2', expectedVersion: 6, horizon: 'long' });
+  current = await goal();
+  assert.equal(current.checkin.enabled, false);
+  assert.deepEqual(current.checkin.dates, [today]);
+  await store.mutateUi('checkin.enable', { goalId: 'g2', expectedVersion: 7 });
+  current = await goal();
+  assert.equal(current.checkin.enabled, true);
+  assert.equal(current.checkin.startedOn, startedOn);
+  const undone = await store.undo('ui');
+  assert.equal(undone.goals[1].checkin.enabled, false);
 });

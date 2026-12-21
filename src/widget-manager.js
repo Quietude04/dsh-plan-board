@@ -14,7 +14,7 @@ const STORE_SOURCE = fileURLToPath(new URL('./store.js', import.meta.url));
 const VIEW_SOURCE = fileURLToPath(new URL('./view.js', import.meta.url));
 const LAUNCH_VBS = fileURLToPath(new URL('../assets/launch-widget.vbs', import.meta.url));
 const SHORTCUT_VBS = fileURLToPath(new URL('../assets/create-shortcut.vbs', import.meta.url));
-const WIDGET_FILES = ['main.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css'];
+const WIDGET_FILES = ['main.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css', 'timer-model.cjs', 'dock-policy.cjs'];
 const DEFAULT_SETTINGS = { autoWithDSH: true, autostart: true };
 const windowless = { windowsHide: true };
 
@@ -150,6 +150,11 @@ export class WidgetManager {
 
   desktopShortcutFile() {
     const desktop = join(process.env.USERPROFILE || homedir(), 'Desktop');
+    return join(desktop, 'DSH 日行.lnk');
+  }
+
+  legacyDesktopShortcutFile() {
+    const desktop = join(process.env.USERPROFILE || homedir(), 'Desktop');
     return join(desktop, 'DSH 规划台.lnk');
   }
 
@@ -184,7 +189,11 @@ export class WidgetManager {
   async createDesktopShortcut(targetExe) {
     try {
       if (!exists(SHORTCUT_VBS)) return;
-      await this.runWscript(SHORTCUT_VBS, [targetExe, this.root, this.appDir, 'DSH 规划台']);
+      await this.runWscript(SHORTCUT_VBS, [targetExe, this.root, this.appDir, 'DSH 日行']);
+      const legacy = this.legacyDesktopShortcutFile();
+      if (legacy !== this.desktopShortcutFile() && exists(legacy)) {
+        try { await unlink(legacy); } catch (error) { this.lastError = `清理旧桌面快捷方式失败：${error.message}`; }
+      }
     } catch (error) { this.lastError = `创建桌面快捷方式失败：${error.message}`; }
   }
 

@@ -31,6 +31,6 @@ test('browser bundle registers the page and sidebar entry', () => {
   assert.equal(typeof registered[0].component, 'function');
   assert.equal(registered[1].config.name, 'sidebar.panellist');
   assert.equal(registered[1].config.id, 'dsh-plan-board');
-  assert.equal(registered[1].config.label, '规划台');
+  assert.equal(registered[1].config.label, '日行');
   assert.equal(typeof registered[1].component, 'function');
 });

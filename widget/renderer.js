@@ -12,16 +12,100 @@
     { name: '莓果', value: '#a34a6b' },
     { name: '石墨', value: '#4d5b63' },
   ];
-  const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
+const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
+  const ENCOURAGEMENTS = [
+    '慢慢来，比较快。',
+    '先完成，再完美。',
+    '今天做的事，会成为明天的底气。',
+    '把大事拆小，把小事做好。',
+    '专注眼前这一步，路会自己长出来。',
+    '你不必一下子变厉害，只要每天都在往前走。',
+    '喝口水，伸个懒腰，再继续。',
+    '完成比完美更重要；能开始，就已经赢了一半。',
+    '别让明天的你，替今天的你收拾拖延的摊子。',
+    '进度条不会自己走，但你可以。',
+    '今天不想做的事，做完之后会很爽。',
+    '慢一点没关系，方向对了就好。',
+    '把「等一下」换成「现在就做五分钟」。',
+    '别跟别人比进度，跟昨天的自己握个手。',
+    '脑子累了就休息，人生不是百米冲刺，是散步顺便捡星星。',
+    '你现在点开这张卡片，本身就很了不起。',
+    '别慌，先把眼前这一小步踩稳。',
+    '每一个「已完成」，都曾经只是一句「我试试」。',
+    '先动手做五分钟，感觉往往会好很多。',
+    '别急着看到终点，先把今天这一段走稳。',
+    '做不完所有事也没关系，挑最要紧的一件先开始。',
+    '进展不必轰轰烈烈，它也可以只是今天又向前了一点。',
+    '累了就歇一会儿，回来时你还在这条路上。',
+    '把注意力放回呼吸和手边这件事，一切会慢慢清晰。',
+    '你已经走了不短的路，偶尔回头看看也算数。',
+    '不用等到状态满分，现在就可以先开始。',
+    '一件事做完，比十件事都想着做更让人轻松。',
+    '今天的一个小勾，也是给明天的一句加油。',
+    '允许自己慢，但别忘记给自己一点掌声。',
+    '忙乱的时候，先做下一步就好。',
+  ];
+  const THEME_NEXT = { system: 'light', light: 'dark', dark: 'system' };
   const NOTE_LABELS = { advice: '建议', note: '备注', decision: '已确认' };
   const NOTE_KIND_OPTIONS = [['advice', '建议'], ['note', '备注'], ['decision', '已确认的决定']];
   const RETENTION_OPTIONS = [['7', '7 天'], ['15', '15 天'], ['30', '30 天'], ['60', '60 天'], ['90', '90 天'], ['180', '180 天'], ['365', '365 天'], ['0', '永不自动清理']];
   const DEFAULT_RETENTION_DAYS = 90;
+  const DAY_MS = 86400000;
+  const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const TIMER_MODES = [['countdown', '倒计时'], ['stopwatch', '正计时'], ['pomodoro', '番茄钟']];
+  function isCountdownMode(mode) { return mode === 'countdown' || mode === 'pomodoro'; }
 
   function isAchievement(goal) { return goal && goal.status === 'done' && goal.favorite === true; }
   function completedMs(goal) { return Date.parse(goal.completedAt || goal.updatedAt || goal.createdAt || '') || 0; }
   function stepsSignature(goal) { return (goal?.steps || []).map(step => step.id).sort().join('|'); }
   function allStepsDone(goal) { return Boolean(goal?.steps?.length) && goal.steps.every(step => step.done); }
+  function pad2(value) { return String(Math.max(0, Math.floor(Number(value) || 0))).padStart(2, '0'); }
+  function localDateKey(date = new Date()) {
+    const day = date instanceof Date ? date : new Date(date);
+    return `${day.getFullYear()}-${pad2(day.getMonth() + 1)}-${pad2(day.getDate())}`;
+  }
+  function dateFromKey(key) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || ''));
+    if (!match) return null;
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  function dateKeyOffset(key, offset) {
+    const date = dateFromKey(key);
+    if (!date) return '';
+    date.setDate(date.getDate() + offset);
+    return localDateKey(date);
+  }
+  function formatClock(totalSeconds) {
+    const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const hours = Math.floor(safe / 3600);
+    const minutes = Math.floor((safe % 3600) / 60);
+    const seconds = safe % 60;
+    return hours > 0 ? `${hours}:${pad2(minutes)}:${pad2(seconds)}` : `${pad2(minutes)}:${pad2(seconds)}`;
+  }
+  function timerModeLabel(mode) { return mode === 'countdown' ? '倒计时' : mode === 'pomodoro' ? '番茄钟' : '正计时'; }
+  function timerActiveMs(active, now = Date.now()) {
+    if (!active) return 0;
+    let total = Number.isFinite(active.accumulatedMs) ? active.accumulatedMs : 0;
+    if (active.status === 'running' && Number.isFinite(active.runningSince)) total += Math.max(0, now - active.runningSince);
+    if (isCountdownMode(active.mode) && active.durationSec) total = Math.min(total, active.durationSec * 1000);
+    return Math.max(0, total);
+  }
+  function timerDisplaySeconds(active, now = Date.now()) {
+    if (!active) return 0;
+    const elapsed = timerActiveMs(active, now);
+    if (isCountdownMode(active.mode) && active.durationSec) return Math.max(0, Math.ceil((active.durationSec * 1000 - elapsed) / 1000));
+    return Math.floor(elapsed / 1000);
+  }
+  function formatDurationText(seconds) {
+    const safe = Math.max(0, Math.round(Number(seconds) || 0));
+    if (safe < 60) return `${safe} 秒`;
+    const minutes = Math.floor(safe / 60);
+    if (minutes < 60) return `${minutes} 分钟`;
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+  }
+  function timerGoalTitle(goal) { return goal ? goal.title : ''; }
 
   function loadUi() {
     try {
@@ -46,7 +130,16 @@
     accent: '',
     defaultHorizon: 'short',
     promptOnAllSteps: true,
+    syncOnStartup: true,
     version: '',
+    timer: null,
+    connected: false,
+    encouragement: '',
+    encouragementIndex: -1,
+    summaryToken: 0,
+    summaryRestartTimer: null,
+    summaryAnimation: null,
+    windowState: { edgeDock: true, ballMode: false, ballExpanded: false, dockMode: 'normal' },
     ui: loadUi(),
     modal: null,
     toast: null,
@@ -62,9 +155,23 @@
     modalRoot: document.getElementById('modalRoot'),
     toast: document.getElementById('toast'),
     pinBtn: document.getElementById('pinBtn'),
+    ballModeBtn: document.getElementById('ballModeBtn'),
     appearanceBtn: document.getElementById('themeBtn'),
     minBtn: document.getElementById('minBtn'),
     closeBtn: document.getElementById('closeBtn'),
+    ballRoot: document.getElementById('ballRoot'),
+    ballCompact: document.getElementById('ballCompact'),
+    ballTime: document.getElementById('ballTime'),
+    ballMini: document.getElementById('ballMini'),
+    ballSub: document.getElementById('ballSub'),
+    ballRing: document.getElementById('ballRing'),
+    ballExpanded: document.getElementById('ballExpanded'),
+    ballExpTitle: document.getElementById('ballExpTitle'),
+    ballExpTime: document.getElementById('ballExpTime'),
+    ballExpSub: document.getElementById('ballExpSub'),
+    ballExpTask: document.getElementById('ballExpTask'),
+    ballMainBtn: document.getElementById('ballMainBtn'),
+    ballPanelBtn: document.getElementById('ballPanelBtn'),
   };
   const ICONS = {
     system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.3"/><path d="M12 3.7a8.3 8.3 0 0 1 0 16.6z" fill="currentColor" stroke="none"/></svg>',
@@ -219,22 +326,128 @@
   function buildToolbar() {
     const bar = el('div', 'board-toolbar');
     const add = button('tool-btn tool-primary', '＋ 新建目标'); add.dataset.action = 'new-goal'; add.title = '新建一个目标';
+    const timer = button('tool-btn', '计时'); timer.dataset.action = 'timer-open'; timer.title = state.timer?.active ? '查看当前计时和计时记录' : '开始倒计时、正计时或番茄钟，也可以关联一个目标';
     const look = button('tool-btn', '外观'); look.dataset.action = 'appearance'; look.title = '主题与系统颜色';
-    const prefs = button('tool-btn', '设置'); prefs.dataset.action = 'settings'; prefs.title = '规划台设置';
+    const prefs = button('tool-btn', '设置'); prefs.dataset.action = 'settings'; prefs.title = '日行设置';
     const undo = button('tool-btn', state.undoCount ? `撤销 (${state.undoCount})` : '撤销'); undo.dataset.action = 'undo'; undo.disabled = !state.undoCount; undo.title = state.undoCount ? '撤销最近一次修改' : '还没有可撤销的修改';
-    append(bar, add, look, prefs, undo);
+    append(bar, add, timer, look, prefs, undo);
+    return bar;
+  }
+  function buildTimerBar() {
+    const active = state.timer?.active;
+    if (!active) return null;
+    const goal = (state.plan?.goals || []).find(item => item.id === active.goalId);
+    const step = goal?.steps?.find(item => item.id === active.stepId);
+    const name = step?.title || timerGoalTitle(goal) || active.label || '专注计时';
+    const bar = el('div', `timer-bar${active.status === 'paused' ? ' is-paused' : ''}`);
+    bar.dataset.timerBar = '';
+    const info = el('div', 'timer-bar-info');
+    append(info, el('span', 'timer-bar-kicker', `${timerModeLabel(active.mode)}${active.status === 'paused' ? ' · 已暂停' : ''}`), el('span', 'timer-bar-name', name));
+    const clock = el('strong', 'timer-clock', formatClock(timerDisplaySeconds(active)));
+    clock.dataset.timerClock = '';
+    const actions = el('div', 'timer-bar-actions');
+    const toggle = button('text-btn', active.status === 'paused' ? '继续' : '暂停');
+    toggle.dataset.action = active.status === 'paused' ? 'timer-resume' : 'timer-pause';
+    const finish = button('text-btn', '结束'); finish.dataset.action = 'timer-finish'; finish.title = isCountdownMode(active.mode) ? '提前结束会记为「提前结束」；到点会自动记为完成' : '结束正计时并保存记录';
+    const open = button('text-btn', '详情'); open.dataset.action = 'timer-open';
+    append(actions, toggle, finish, open);
+    append(bar, info, clock, actions);
     return bar;
   }
   function buildSummary(visibleGoals) {
     const active = visibleGoals.filter(goal => goal.status === 'active');
     const paused = visibleGoals.filter(goal => goal.status === 'paused').length;
-    const allSteps = visibleGoals.flatMap(goal => goal.steps); const doneSteps = allSteps.filter(step => step.done).length;
     const row = el('div', 'summary-row');
     const counts = el('div', 'summary-counts');
     const a = el('span', 'summary-item'); append(a, '进行中 ', el('strong', '', active.length)); append(counts, a);
     if (paused > 0) { const p = el('span', 'summary-item'); append(p, '已暂停 ', el('strong', '', paused)); append(counts, p); }
-    append(row, counts, el('span', 'summary-progress', `已完成步骤 ${doneSteps}/${allSteps.length}`));
+    const quote = button('summary-quote', '');
+    quote.type = 'button';
+    quote.dataset.action = 'quote-next';
+    quote.title = '点击换一句鼓励语';
+    quote.setAttribute('aria-label', '换一句鼓励语');
+    const track = el('span', 'summary-quote-track', state.encouragement || ENCOURAGEMENTS[0]);
+    append(quote, track);
+    append(row, counts, quote);
     return row;
+  }
+  function nextEncouragement() {
+    const next = state.encouragementIndex < 0
+      ? Math.floor(Math.random() * ENCOURAGEMENTS.length)
+      : (state.encouragementIndex + 1) % ENCOURAGEMENTS.length;
+    state.encouragementIndex = next;
+    state.encouragement = ENCOURAGEMENTS[next];
+    return state.encouragement;
+  }
+  function startSummaryTicker() {
+    if (state.summaryRestartTimer) { clearTimeout(state.summaryRestartTimer); state.summaryRestartTimer = null; }
+    const view = nodes.content.querySelector('.summary-quote');
+    const track = view?.querySelector('.summary-quote-track');
+    const token = (state.summaryToken || 0) + 1;
+    state.summaryToken = token;
+    state.summaryAnimation = null;
+    if (!view || !track) return;
+    for (const old of track.getAnimations?.() || []) old.cancel();
+    const run = () => {
+      if (!track.isConnected || state.summaryToken !== token) return;
+      const distance = Math.ceil(track.scrollWidth - view.clientWidth);
+      if (distance <= 2) { track.style.transform = 'none'; return; }
+      const duration = Math.max(4500, Math.round((distance / 34) * 1000));
+      const animation = track.animate(
+        [{ transform: 'translateX(0)' }, { transform: `translateX(-${distance}px)` }],
+        { duration, easing: 'linear', fill: 'forwards' },
+      );
+      state.summaryAnimation = animation;
+      animation.finished.then(() => {
+        if (!track.isConnected || state.summaryToken !== token) return;
+        state.summaryRestartTimer = setTimeout(() => {
+          if (!track.isConnected || state.summaryToken !== token) return;
+          state.summaryAnimation?.cancel();
+          run();
+        }, 1400);
+      }).catch(() => {});
+    };
+    run();
+  }
+  function openCacheModal() {
+    state.modal = {
+      type: 'cache',
+      cacheChoices: {
+        timerHistory: false,
+        undoStack: false,
+        history: false,
+        logs: false,
+      },
+    };
+    renderModal();
+  }
+  function checkinFor(goal) {
+    const raw = goal?.checkin && typeof goal.checkin === 'object' ? goal.checkin : {};
+    const dates = [...new Set(Array.isArray(raw.dates) ? raw.dates : [])].sort();
+    const toDay = key => Date.UTC(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, Number(key.slice(8, 10))) / 86400000;
+    const days = dates.filter(key => /^\d{4}-\d{2}-\d{2}$/.test(key)).map(toDay);
+    const present = new Set(days);
+    let longest = days.length ? 1 : 0;
+    let run = 0;
+    let previous = null;
+    for (const day of days) {
+      run = previous !== null && day === previous + 1 ? run + 1 : 1;
+      longest = Math.max(longest, run);
+      previous = day;
+    }
+    const now = new Date();
+    const todayNumber = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000;
+    let cursor = present.has(todayNumber) ? todayNumber : todayNumber - 1;
+    let current = 0;
+    while (present.has(cursor)) { current += 1; cursor -= 1; }
+    return {
+      enabled: raw.enabled === true,
+      dates,
+      total: dates.length,
+      currentStreak: current,
+      longestStreak: longest,
+      checkedToday: present.has(todayNumber),
+    };
   }
   function buildGoalCard(goal, { completed = false, achievement = false } = {}) {
     const isDone = goal.status === 'done';
@@ -272,6 +485,10 @@
     if (isDone) append(progress, el('span', 'completed-label', '目标已收尾'), track, el('span', 'progress-number', `${done}/${total}`));
     else append(progress, track, el('span', 'progress-number', `${done}/${total}`));
     append(card, progress);
+    if (goal.horizon === 'long' && !isDone && goal.status !== 'dropped') {
+      const checkin = checkinFor(goal);
+      if (checkin.enabled) append(tags, el('span', 'tag tag-checkin', `打卡 ${checkin.total} 天`));
+    }
 
     if (!isDone && goal.status !== 'dropped') {
       if (total === 0) append(card, el('p', 'goal-empty', '还没拆步骤，可以先从目标本身开始。'));
@@ -292,9 +509,11 @@
       const actions = el('div', 'goal-actions');
       const addStep = button('text-btn', '＋ 添加步骤'); addStep.dataset.action = 'step-add'; addStep.dataset.goal = goal.id;
       const edit = button('text-btn', '编辑目标'); edit.dataset.action = 'goal-edit'; edit.dataset.goal = goal.id;
-      const focus = button('text-btn', '设为现在该做'); focus.dataset.action = 'goal-focus'; focus.dataset.goal = goal.id;
+      const focus = goal.status === 'active' ? button('text-btn', '设为现在该做') : null;
+      if (focus) { focus.dataset.action = 'goal-focus'; focus.dataset.goal = goal.id; }
       const done = button('text-btn', '标记完成'); done.dataset.action = 'goal-done'; done.dataset.goal = goal.id;
-      append(actions, done, addStep, edit, focus); append(card, actions);
+      const remove = button('text-btn text-danger', '删除'); remove.dataset.action = 'goal-delete'; remove.dataset.goal = goal.id; remove.title = '删除这个目标（可以用撤销找回）';
+      append(actions, done, addStep, edit, ...(focus ? [focus] : []), remove); append(card, actions);
     } else {
       const actions = el('div', 'goal-actions');
       const restore = button('text-btn', goal.status === 'dropped' ? '重新启用' : '恢复进行中'); restore.dataset.action = 'goal-restore'; restore.dataset.goal = goal.id;
@@ -305,7 +524,8 @@
         favorite.dataset.action = 'goal-favorite'; favorite.dataset.goal = goal.id;
         append(actions, favorite);
       }
-      append(actions, edit); append(card, actions);
+      const remove = button('text-btn text-danger', '删除'); remove.dataset.action = 'goal-delete'; remove.dataset.goal = goal.id; remove.title = '删除这个目标（可以用撤销找回）';
+      append(actions, edit, remove); append(card, actions);
     }
     return card;
   }
@@ -359,6 +579,7 @@
     append(nodes.content, buildHero(plan, visible));
     const bar = buildConnectionBar(); if (bar) append(nodes.content, bar);
     append(nodes.content, buildToolbar());
+    const timerBar = buildTimerBar(); if (timerBar) append(nodes.content, timerBar);
     if (visible.length) append(nodes.content, buildSummary(visible));
     append(nodes.content,
       buildSection('short', '短期', visible.filter(goal => goal.horizon === 'short')),
@@ -368,6 +589,7 @@
       buildSection('dropped', '已放弃', dropped),
     );
     if (completed.length || achievements.length) append(nodes.content, el('p', 'end-note', `已完成 ${completed.length} 个 · 成就 ${achievements.length} 个 · 展开对应分组查看全部`));
+    startSummaryTicker();
   }
 
   function renderChrome() {
@@ -389,22 +611,131 @@
     nodes.pinBtn.setAttribute('aria-label', state.pinned ? '取消置顶' : '置顶窗口');
     nodes.pinBtn.title = state.pinned ? '置顶：已开启（点击取消）' : '置顶：已关闭（点击开启）';
     nodes.appearanceBtn.innerHTML = ICONS[state.theme] || ICONS.system;
-    nodes.appearanceBtn.title = `外观：${THEME_LABELS[state.theme] || THEME_LABELS.system}（点击设置）`;
-    nodes.appearanceBtn.setAttribute('aria-label', `打开外观设置，当前${THEME_LABELS[state.theme] || THEME_LABELS.system}`);
+    nodes.appearanceBtn.title = `主题：${THEME_LABELS[state.theme] || THEME_LABELS.system}（点击切换）`;
+    nodes.appearanceBtn.setAttribute('aria-label', `切换系统主题，当前${THEME_LABELS[state.theme] || THEME_LABELS.system}`);
+  }
+
+  function applyWindowState(payload) {
+    if (!payload) return;
+    const next = {
+      edgeDock: payload.edgeDock !== false,
+      syncOnStartup: payload.syncOnStartup !== false,
+      ballMode: payload.ballMode === true,
+      ballExpanded: payload.ballExpanded === true,
+      dockMode: payload.dockMode || 'normal',
+    };
+    state.windowState = next;
+    state.syncOnStartup = next.syncOnStartup;
+    document.body.classList.toggle('is-ball-mode', next.ballMode);
+    document.body.classList.toggle('is-dock-hidden', !next.ballMode && next.dockMode === 'docked');
+    document.body.classList.toggle('is-dock-peeking', !next.ballMode && next.dockMode === 'peeking');
+    nodes.ballRoot.classList.toggle('is-expanded', next.ballMode && next.ballExpanded);
+    nodes.ballRoot.setAttribute('aria-hidden', next.ballMode ? 'false' : 'true');
+    refreshBall();
+  }
+
+  function refreshBall() {
+    if (!nodes.ballRoot) return;
+    const now = new Date();
+    const clock = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+    const active = state.timer?.active || null;
+    let progress = ((now.getHours() % 12) * 60 + now.getMinutes()) / 720;
+    if (active) {
+      if (isCountdownMode(active.mode) && active.durationSec) progress = 1 - timerActiveMs(active, now.getTime()) / (active.durationSec * 1000);
+      else progress = (timerActiveMs(active, now.getTime()) % 3600000) / 3600000;
+    }
+    nodes.ballRing.style.setProperty('--ball-progress', String(Math.max(0, Math.min(1, progress))));
+    nodes.ballTime.textContent = active ? formatClock(timerDisplaySeconds(active, now.getTime())) : clock;
+    nodes.ballMini.textContent = active ? (active.status === 'paused' ? '已暂停' : '专注中') : '日行';
+    nodes.ballSub.textContent = active ? timerModeLabel(active.mode) : `${pad2(now.getMonth() + 1)}/${pad2(now.getDate())} ${WEEKDAYS[now.getDay()]}`;
+    nodes.ballExpTitle.textContent = active ? '专注计时' : '日行';
+    nodes.ballExpTime.textContent = active ? formatClock(timerDisplaySeconds(active, now.getTime())) : `${clock}:${pad2(now.getSeconds())}`;
+    nodes.ballExpSub.textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${WEEKDAYS[now.getDay()]}${active ? ` · ${timerModeLabel(active.mode)}${active.status === 'paused' ? '已暂停' : ''}` : ''}`;
+    const next = active ? null : deriveNext(state.plan || {});
+    nodes.ballExpTask.textContent = active
+      ? timerLabelFor(active, state.plan?.goals || [])
+      : (next ? `${next.label}${next.goalTitle ? ` · ${next.goalTitle}` : ''}` : '把下一步放上桌面');
+    if (nodes.ballMainBtn) nodes.ballMainBtn.textContent = active ? '查看计时' : '开始计时';
+    if (nodes.ballPanelBtn) nodes.ballPanelBtn.textContent = '打开面板';
+  }
+
+  function refreshClockTexts() {
+    const active = state.timer?.active || null;
+    for (const node of document.querySelectorAll('[data-timer-clock]')) node.textContent = formatClock(timerDisplaySeconds(active));
+    refreshBall();
+  }
+
+  function refreshTimerBar() {
+    const old = nodes.content.querySelector('[data-timer-bar]');
+    const fresh = buildTimerBar();
+    if (old) { if (fresh) old.replaceWith(fresh); else old.remove(); return; }
+    if (fresh) { const toolbar = nodes.content.querySelector('.board-toolbar'); if (toolbar) toolbar.after(fresh); }
+  }
+
+  function shouldPreserveDetailDraft() {
+    if (state.modal?.type !== 'detail' || state.modal.editingNoteId) return true;
+    const active = document.activeElement;
+    return Boolean(active && nodes.modalRoot.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName));
+  }
+
+  function applyTimer(snapshot) {
+    state.timer = snapshot || null;
+    refreshTimerBar();
+    if (state.modal?.type === 'timer') renderModal();
+    else if (state.modal?.type === 'detail' && !shouldPreserveDetailDraft()) renderModal();
+    refreshClockTexts();
+  }
+
+  function captureTimerDraft() {
+    if (state.modal?.type !== 'timer' || state.timer?.active) return;
+    const minutes = document.getElementById('timerMinutes');
+    if (minutes) state.modal.timerMinutes = minutes.value;
+    const seconds = document.getElementById('timerSeconds');
+    if (seconds) state.modal.timerSeconds = seconds.value;
+    const goal = document.getElementById('timerGoal');
+    if (goal) state.modal.timerGoalId = goal.value;
+    const step = document.getElementById('timerStep');
+    if (step) state.modal.timerStepId = step.value;
+    const daily = document.getElementById('timerDailyCheckin');
+    if (daily) state.modal.dailyCheckin = daily.checked;
+    const label = document.getElementById('timerLabel');
+    if (label) state.modal.timerLabel = label.value;
+  }
+
+  async function runTimerCommand(command) {
+    try {
+      const result = await bridge.timer[command]();
+      if (!result?.ok) throw new Error(result?.error || '计时操作失败，请重试。');
+      applyTimer(result.snapshot);
+      if (command === 'pause') showToast('计时已暂停');
+      else if (command === 'resume') showToast('计时已继续');
+      else if (command === 'finish') showToast('这一段时间已保存');
+      else if (command === 'cancel') showToast('已取消本次计时');
+    } catch (error) { showToast(error?.message || '计时操作失败，请重试。', true); }
   }
 
   function applyPlan(payload) {
     if (!payload) return;
+    const wasConnected = state.connected;
     if (payload.onlyBridge) {
       state.bridge = payload.bridge || null;
+      state.connected = Boolean(state.bridge && state.bridge.connected);
+      if (state.connected && !wasConnected) { nextEncouragement(); showToast('已连接上 DSH，规划已自动同步'); renderContent(); }
       renderChrome();
       refreshConnectionBar();
       return;
     }
     if (payload.error) state.error = payload.error;
     else { state.error = null; state.plan = payload.data || null; state.missing = Boolean(payload.missing); state.bridge = payload.bridge || null; state.undoCount = Number.isFinite(payload.undoCount) ? payload.undoCount : 0; }
+    state.connected = Boolean(state.bridge && state.bridge.connected);
+    const justConnected = state.connected && !wasConnected;
+    if (!state.encouragement || justConnected) {
+      nextEncouragement();
+      if (justConnected) showToast('已连接上 DSH，规划已自动同步');
+    }
     state.loaded = true;
     renderChrome(); renderContent();
+    if (state.modal?.type === 'detail' && !shouldPreserveDetailDraft()) renderModal();
   }
 
   async function runAction(action, args) {
@@ -451,6 +782,230 @@
     for (const [val, label] of options) { const opt = el('option', '', label); opt.value = val; if (String(val) === String(value)) opt.selected = true; append(select, opt); }
     return select;
   }
+  function timerLinkedGoal(goals, goalId) { return (goals || []).find(goal => goal.id === goalId) || null; }
+  function timerLabelFor(active, goals) {
+    if (!active) return '';
+    if (active.label) return active.label;
+    const goal = timerLinkedGoal(goals, active.goalId);
+    if (!goal) return '单纯计时';
+    const step = (goal.steps || []).find(item => item.id === active.stepId);
+    return step ? `${goal.title} · ${step.title}` : goal.title;
+  }
+  function timerHistoryText(record, goals) {
+    if (record.label) return record.label;
+    const goal = timerLinkedGoal(goals, record.goalId);
+    if (!goal) return '单纯计时';
+    const step = (goal.steps || []).find(item => item.id === record.stepId);
+    return step ? `${goal.title} · ${step.title}` : goal.title;
+  }
+  function timerTimeRange(record) {
+    const start = new Date(record.startedAt); const end = new Date(record.endedAt);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return '';
+    const startText = `${pad2(start.getHours())}:${pad2(start.getMinutes())}`;
+    const endText = `${pad2(end.getHours())}:${pad2(end.getMinutes())}`;
+    const sameDay = start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth() && start.getDate() === end.getDate();
+    const dayText = sameDay ? `${pad2(end.getMonth() + 1)}/${pad2(end.getDate())}` : `${pad2(start.getMonth() + 1)}/${pad2(start.getDate())} ${startText} – ${pad2(end.getMonth() + 1)}/${pad2(end.getDate())} ${endText}`;
+    return sameDay ? `${dayText} ${startText}–${endText}` : dayText;
+  }
+  function buildTimerHistory(history, goals) {
+    const block = el('section', 'timer-history-block');
+    const head = el('div', 'detail-section-head');
+    append(head, el('h3', 'detail-section-title', '计时记录'), el('span', 'section-count', history.length));
+    if (history.length) {
+      const clear = button('text-btn timer-history-clear', '清空全部');
+      clear.dataset.action = 'timer-history-clear';
+      append(head, clear);
+    }
+    append(block, head);
+    if (!history.length) { append(block, el('p', 'detail-empty', '还没有计时记录。开始一次专注后，这里会留着它的日期和用时。')); return block; }
+    const list = el('div', 'timer-history');
+    for (const record of history) {
+      const item = el('article', `timer-history-item${record.completed ? '' : ' is-interrupted'}`);
+      const top = el('div', 'timer-history-top');
+      append(top, el('span', 'timer-history-mode', timerModeLabel(record.mode)), el('span', 'timer-history-duration', formatDurationText(record.durationSec)));
+      const meta = el('div', 'timer-history-meta');
+      const statusText = isCountdownMode(record.mode) ? (record.completed ? '已完成' : '提前结束') : '已记录';
+      append(meta, el('span', 'timer-history-name', timerHistoryText(record, goals)), el('span', 'timer-history-time', `${timerTimeRange(record)} · ${statusText}`));
+      const content = el('div', 'timer-history-content'); append(content, top, meta);
+      const remove = button('text-btn timer-history-delete', '删除', '单独删除这条计时记录');
+      remove.dataset.action = 'timer-history-delete'; remove.dataset.id = record.id;
+      append(item, content, remove);
+      append(list, item);
+    }
+    append(block, list);
+    return block;
+  }
+  function focusStatsFor(goal) {
+    const records = (Array.isArray(state.timer?.history) ? state.timer.history : []).filter(record => record && record.goalId === goal.id);
+    const totalSec = records.reduce((sum, record) => sum + Math.max(0, Number(record.durationSec) || 0), 0);
+    const dayTotals = new Map();
+    for (const record of records) {
+      const key = localDateKey(new Date(record.endedAt || record.startedAt || Date.now()));
+      dayTotals.set(key, (dayTotals.get(key) || 0) + Math.max(0, Number(record.durationSec) || 0));
+    }
+    return { records, totalSec, dayTotals, activeDays: [...dayTotals.values()].filter(value => value > 0).length };
+  }
+  function buildFocusStats(goal) {
+    const stats = focusStatsFor(goal);
+    if (!stats.records.length) return null;
+    const wrap = el('section', 'detail-focus'); wrap.dataset.focusStats = '';
+    const head = el('div', 'detail-section-head');
+    append(head, el('h3', 'detail-section-title', '专注统计'), el('span', 'section-count', `${stats.records.length} 次`));
+    append(wrap, head, el('p', 'field-hint', '只统计选择了这个目标的计时；每次计时结束都会自动留在这里。'));
+    const summary = el('div', 'checkin-stats focus-stats');
+    for (const [value, label] of [[String(stats.records.length), '专注次数'], [formatDurationText(stats.totalSec), '累计时长'], [String(stats.activeDays), '专注天数']]) {
+      const cell = el('div', 'checkin-stat'); append(cell, el('strong', '', value), el('span', '', label)); append(summary, cell);
+    }
+    append(wrap, summary);
+    const chartBlock = el('div', 'focus-chart-block');
+    append(chartBlock, el('div', 'field-label', '近 7 天'));
+    const chart = el('div', 'focus-chart'); chart.dataset.focusChart = '';
+    const today = localDateKey();
+    const days = [];
+    for (let offset = -6; offset <= 0; offset += 1) {
+      const key = dateKeyOffset(today, offset);
+      days.push([key, stats.dayTotals.get(key) || 0]);
+    }
+    const max = Math.max(1, ...days.map(day => day[1]));
+    for (const [key, seconds] of days) {
+      const col = el('div', `focus-day${key === today ? ' is-today' : ''}${seconds > 0 ? ' has-focus' : ''}`);
+      col.dataset.date = key; col.title = `${key} · ${seconds > 0 ? formatDurationText(seconds) : '未记录'}`;
+      const tick = seconds >= 60 ? `${Math.round(seconds / 60)}分` : seconds > 0 ? `${seconds}秒` : '';
+      const value = el('span', 'focus-value', tick);
+      const track = el('div', 'focus-bar-track');
+      const fill = el('div', 'focus-bar-fill');
+      fill.style.height = seconds > 0 ? `${Math.max(12, Math.round((seconds / max) * 100))}%` : '0%';
+      append(track, fill);
+      append(col, value, track, el('span', 'focus-day-label', key === today ? '今天' : key.slice(5).replace('-', '/')));
+      append(chart, col);
+    }
+    append(chartBlock, chart); append(wrap, chartBlock);
+    const recent = el('div', 'focus-recent');
+    for (const record of stats.records.slice(0, 3)) {
+      const item = el('div', 'focus-record');
+      const top = el('div', 'focus-record-head');
+      append(top, el('span', 'focus-record-mode', timerModeLabel(record.mode)), el('span', 'focus-record-duration', formatDurationText(record.durationSec)));
+      append(item, top, el('div', 'focus-record-title', timerHistoryText(record, state.plan?.goals || [])), el('div', 'focus-record-meta', timerTimeRange(record)));
+      append(recent, item);
+    }
+    append(wrap, el('div', 'field-label', '最近专注'), recent);
+    return wrap;
+  }
+  function buildCheckinDetail(goal) {
+    const checkin = checkinFor(goal);
+    const wrap = el('section', 'detail-checkin'); wrap.dataset.checkinDetail = '';
+    const head = el('div', 'detail-section-head');
+    append(head, el('h3', 'detail-section-title', '每日打卡'), el('span', 'section-count', checkin.enabled ? `累计 ${checkin.total} 天` : `历史 ${checkin.total} 天`));
+    append(wrap, head);
+    if (!checkin.enabled) append(wrap, el('p', 'field-hint', '每日打卡已关闭，历史记录仍保留。在计时中选择这个目标并勾选“同时记入每日打卡”，即可重新开启并记录今天。'));
+    const canEdit = checkin.enabled && (goal.status === 'active' || goal.status === 'paused');
+    const stats = el('div', 'checkin-stats');
+    for (const [value, label] of [[checkin.currentStreak, '连续天数'], [checkin.longestStreak, '最长连续'], [checkin.total, '累计打卡']]) {
+      const cell = el('div', 'checkin-stat'); append(cell, el('strong', '', String(value)), el('span', '', label)); append(stats, cell);
+    }
+    append(wrap, stats);
+    const today = localDateKey();
+    const dateSet = new Set(checkin.dates);
+    append(wrap, el('div', 'field-label', '最近 8 周'));
+    const calendar = el('div', 'checkin-calendar');
+    for (let offset = -55; offset <= 0; offset += 1) {
+      const key = dateKeyOffset(today, offset);
+      const on = dateSet.has(key);
+      const title = canEdit ? `${key} · ${on ? '已打卡；点击取消' : '未打卡；点击补记'}` : `${key} · ${on ? '已打卡' : '未打卡'}`;
+      let day;
+      if (canEdit) {
+        day = button(`checkin-day${on ? ' is-on' : ''}${key === today ? ' is-today' : ''}`, on ? '✓' : '', title);
+        day.dataset.action = 'checkin-day-toggle'; day.dataset.goal = goal.id; day.dataset.date = key; day.setAttribute('aria-label', title);
+      } else {
+        day = el('span', `checkin-day${on ? ' is-on' : ''}${key === today ? ' is-today' : ''}`, on ? '✓' : '');
+        day.title = title; day.setAttribute('aria-label', title);
+      }
+      append(calendar, day);
+    }
+    append(wrap, calendar, el('p', 'field-hint', canEdit ? '点击最近 8 周的日期可以补记或取消；未来日期不能提前打卡。' : (!checkin.enabled ? '重新在计时中勾选每日打卡后，可以继续打卡和补记。' : '目标恢复为进行中后，可以继续打卡和补记。')));
+    const actions = el('div', 'modal-actions');
+    if (canEdit) {
+      const toggle = button(`btn btn-small ${checkin.checkedToday ? 'btn-ghost' : 'btn-primary'}`, checkin.checkedToday ? '取消今日打卡' : '今日打卡');
+      toggle.dataset.action = 'checkin-toggle'; toggle.dataset.goal = goal.id;
+      const disable = button('btn btn-ghost btn-small', '关闭打卡'); disable.dataset.action = 'checkin-disable'; disable.dataset.goal = goal.id;
+      append(actions, toggle, disable);
+    }
+    if (actions.childNodes.length) append(wrap, actions);
+    return wrap;
+  }
+  function buildTimerModal(goals) {
+    const active = state.timer?.active || null;
+    const body = el('div', 'modal-body timer-modal-body');
+    if (active) {
+      const card = el('section', 'timer-active-card'); card.dataset.timerActive = '';
+      const top = el('div', 'timer-active-top');
+      append(top, el('span', 'timer-active-mode', `${timerModeLabel(active.mode)}${active.status === 'paused' ? ' · 已暂停' : ''}`), el('span', 'timer-active-link', timerLabelFor(active, goals)));
+      const clock = el('strong', 'timer-big-clock', formatClock(timerDisplaySeconds(active))); clock.dataset.timerClock = '';
+      append(card, top, clock);
+      const actions = el('div', 'modal-actions');
+      const toggle = button('btn btn-primary', active.status === 'paused' ? '继续' : '暂停'); toggle.dataset.action = active.status === 'paused' ? 'timer-resume' : 'timer-pause';
+      const finish = button('btn btn-ghost', '结束并保存'); finish.dataset.action = 'timer-finish';
+      const cancel = button('btn btn-ghost btn-danger-text', '取消本次'); cancel.dataset.action = 'timer-cancel';
+      append(actions, toggle, finish, cancel); append(card, actions, el('p', 'field-hint', isCountdownMode(active.mode) ? '到点会自动保存记录；提前结束会标记为「提前结束」。' : '正计时会在你点「结束并保存」时记入历史。'));
+      append(body, card);
+    } else {
+      const modal = state.modal || {};
+      const mode = ['countdown', 'stopwatch', 'pomodoro'].includes(modal.timerMode) ? modal.timerMode : 'countdown';
+      const minutesValue = modal.timerMinutes !== undefined ? modal.timerMinutes : 25;
+      const secondsValue = modal.timerSeconds !== undefined ? modal.timerSeconds : 0;
+      const goalId = modal.timerGoalId || '';
+      const selectedGoal = timerLinkedGoal(goals, goalId);
+      const form = el('form', 'modal-form timer-form'); form.id = 'timerForm';
+      const modeField = el('div', 'field');
+      const seg = el('div', 'segmented');
+      for (const [value, label] of TIMER_MODES) {
+        const b = button(`segment${mode === value ? ' is-active' : ''}`, label);
+        b.dataset.action = 'timer-mode'; b.dataset.value = value; b.setAttribute('aria-pressed', String(mode === value));
+        append(seg, b);
+      }
+      append(modeField, el('span', 'field-label', '模式'), seg); append(form, modeField);
+      if (isCountdownMode(mode)) {
+        const presets = el('div', 'timer-presets');
+        for (const value of [5, 15, 25, 45, 60]) {
+          const b = button('timer-preset', `${value} 分钟`); b.dataset.action = 'timer-preset'; b.dataset.minutes = String(value);
+          if (Number(minutesValue) === value && Number(secondsValue) === 0) b.classList.add('is-active');
+          append(presets, b);
+        }
+        append(form, presets);
+        const durationField = el('div', 'field');
+        const durationRow = el('div', 'timer-duration-row');
+        const minInput = el('input', 'input'); minInput.type = 'number'; minInput.id = 'timerMinutes'; minInput.name = 'minutes'; minInput.min = '0'; minInput.max = '1440'; minInput.step = '1'; minInput.value = String(minutesValue);
+        const secInput = el('input', 'input'); secInput.type = 'number'; secInput.id = 'timerSeconds'; secInput.name = 'seconds'; secInput.min = '0'; secInput.max = '59'; secInput.step = '1'; secInput.value = String(secondsValue);
+        append(durationRow, minInput, el('span', 'field-hint', '分'), secInput, el('span', 'field-hint', '秒'));
+        append(durationField, el('span', 'field-label', mode === 'pomodoro' ? '番茄钟时长' : '倒计时时长'), durationRow); append(form, durationField);
+      } else append(form, el('p', 'field-hint', '正计时会一直走下去，直到你点结束；离开或关掉面板也不会丢时间。'));
+      const goalSelect = selectControl('goalId', [['', '单纯计时（不关联目标）'], ...goals.filter(goal => goal.status === 'active' || goal.status === 'paused').map(goal => [goal.id, goal.title])], selectedGoal ? selectedGoal.id : '');
+      goalSelect.id = 'timerGoal';
+      append(form, field('计时对象', goalSelect, '选「单纯计时」只记录时长；选一个目标，可以顺便记录它的专注时间和每日打卡。'));
+      const stepOptions = [['', selectedGoal ? '不指定步骤' : '先选择目标']];
+      if (selectedGoal) for (const step of selectedGoal.steps.filter(item => !item.done)) stepOptions.push([step.id, step.title]);
+      const stepSelect = selectControl('stepId', stepOptions, modal.timerStepId || '');
+      stepSelect.id = 'timerStep'; if (!selectedGoal) stepSelect.disabled = true;
+      append(form, field('关联步骤（可选）', stepSelect));
+      if (isCountdownMode(mode) && selectedGoal && selectedGoal.horizon === 'long' && ['active', 'paused'].includes(selectedGoal.status)) {
+        const dailyChecked = modal.dailyCheckin !== undefined ? Boolean(modal.dailyCheckin) : Boolean(selectedGoal.checkin?.enabled);
+        const dailyWrap = el('div', 'timer-checkin-field');
+        const dailyLabel = el('label', 'check-field timer-checkin-option');
+        const dailyInput = el('input'); dailyInput.type = 'checkbox'; dailyInput.id = 'timerDailyCheckin'; dailyInput.name = 'dailyCheckin'; dailyInput.checked = dailyChecked;
+        append(dailyLabel, dailyInput, el('span', '', '本次计时结束后，同时记入这个目标的每日打卡'));
+        append(dailyWrap, dailyLabel, el('p', 'field-hint', '第一次勾选会自动为这个长期目标开启每日打卡；到点或提前结束，都会记下结束当天的打卡。'));
+        append(form, dailyWrap);
+      }
+      const labelInput = el('input', 'input'); labelInput.id = 'timerLabel'; labelInput.name = 'label'; labelInput.maxLength = 120; labelInput.placeholder = '例如：整理桌面、背单词（可留空）'; labelInput.value = modal.timerLabel || '';
+      append(form, field('这一段时间在做什么', labelInput));
+      const foot = el('div', 'modal-actions');
+      const cancel = button('btn btn-ghost', '取消'); cancel.dataset.action = 'modal-close';
+      const start = el('button', 'btn btn-primary', '开始计时'); start.type = 'submit';
+      append(foot, cancel, start); append(form, foot); append(body, form);
+    }
+    append(body, buildTimerHistory(Array.isArray(state.timer?.history) ? state.timer.history : [], goals));
+    return body;
+  }
 
   function renderModal() {
     nodes.modalRoot.replaceChildren();
@@ -482,7 +1037,7 @@
       return;
     }
     if (modal.type === 'settings') {
-      append(sheet, modalHeader('设置', '规划台的基本设置只保存在这台电脑，立即生效。'));
+      append(sheet, modalHeader('设置', '日行的基本设置只保存在这台电脑，立即生效。'));
       const body = el('div', 'modal-body');
 
       const retentionValue = state.plan?.settings?.completedRetentionDays;
@@ -505,6 +1060,17 @@
       }
       append(retentionSection, el('p', 'field-hint', '超过保留期的普通已完成条目会自动清理；收藏为成就的条目永远保留。可选 7–3650 天，0 表示永不自动清理。'));
       append(body, retentionSection);
+
+      const undoSection = el('section', 'settings-section');
+      append(undoSection, el('h3', 'settings-section-title', '撤销步数'));
+      const undoForm = el('form', 'settings-inline'); undoForm.id = 'undoLimitForm';
+      const undoInput = el('input', 'input'); undoInput.type = 'number'; undoInput.id = 'undoLimit'; undoInput.name = 'undoLimit';
+      undoInput.min = '1'; undoInput.max = '20'; undoInput.step = '1'; undoInput.inputMode = 'numeric';
+      undoInput.value = String(state.plan?.settings?.undoLimit ?? 5); undoInput.setAttribute('aria-label', '可撤销的修改步数');
+      const undoApply = el('button', 'btn btn-primary btn-small', '应用'); undoApply.type = 'submit';
+      append(undoForm, undoInput, el('span', 'field-hint', '步'), undoApply);
+      append(undoSection, undoForm, el('p', 'field-hint', '可选 1–20 步，默认 5 步。超过新上限的旧撤销记录会被裁剪。'));
+      append(body, undoSection);
 
       const horizonSection = el('section', 'settings-section');
       append(horizonSection, el('h3', 'settings-section-title', '新目标默认分类'));
@@ -530,11 +1096,58 @@
       append(dataSection, el('h3', 'settings-section-title', '数据与关于'));
       const about = el('div', 'settings-about');
       const openFolder = button('btn btn-ghost btn-small', '打开数据文件夹'); openFolder.dataset.action = 'open-data-folder'; openFolder.title = '在资源管理器中查看本地规划数据与备份';
-      append(about, openFolder, el('span', 'settings-version', `规划台 v${state.version || '—'} · 本地保存`));
-      append(dataSection, about, el('p', 'field-hint', '规划、设置和备份都保存在这台电脑上；关闭 DSH 后挂件仍可独立使用。'));
+      const clearCache = button('btn btn-ghost btn-small', '清除缓存…'); clearCache.dataset.action = 'open-cache'; clearCache.title = '分别选择要清除的计时记录、撤销步骤、操作动态或运行日志';
+      append(about, openFolder, clearCache, el('span', 'settings-version', `日行 v${state.version || '—'} · 本地保存`));
+      append(dataSection, about, el('p', 'field-hint', '规划、设置和备份保存在本机；清除缓存不会动目标、步骤、备注和打卡记录。'));
       append(body, dataSection);
 
+      const windowSection = el('section', 'settings-section');
+      append(windowSection, el('h3', 'settings-section-title', '窗口与收纳'));
+      const edgeLabel = el('label', 'settings-check');
+      const edgeInput = el('input'); edgeInput.type = 'checkbox'; edgeInput.id = 'edgeDock'; edgeInput.checked = state.windowState.edgeDock !== false;
+      append(edgeLabel, edgeInput, el('span', '', '把窗口拖到屏幕顶部时自动收起隐藏'));
+      append(windowSection, edgeLabel, el('p', 'field-hint', '收起后整个窗口藏到屏幕外，桌面不会留下边缘提示；鼠标移到屏幕顶部原位置就会滑出，移开片刻自动隐藏。'));
+      const syncLabel = el('label', 'settings-check');
+      const syncInput = el('input'); syncInput.type = 'checkbox'; syncInput.id = 'syncOnStartup'; syncInput.checked = state.syncOnStartup !== false;
+      append(syncLabel, syncInput, el('span', '', 'DSH 启动时自动检查规划并通知主对话'));
+      append(windowSection, syncLabel, el('p', 'field-hint', '关闭后，DSH 启动时仍会在本地检查并清理过期已完成条目，但不会向主对话发送同步消息；手动打开检查不受影响。'));
+      append(body, windowSection);
+
       append(sheet, body);
+      return;
+    }
+    if (modal.type === 'cache') {
+      append(sheet, modalHeader('清除缓存', '只清除勾选的内容；目标、步骤、备注、打卡记录和设置都不会被删除。'));
+      const body = el('div', 'modal-body');
+      const form = el('form', 'modal-form'); form.id = 'cacheForm';
+      const choices = modal.cacheChoices || {};
+      const options = [
+        ['timerHistory', '计时记录', '所有已经结束的倒计时、正计时和番茄钟记录。', `${Array.isArray(state.timer?.history) ? state.timer.history.length : 0} 条`],
+        ['undoStack', '撤销步骤', '还能回退的修改历史；清除后当前内容保持不变，只是不能再撤销。', `${state.undoCount || 0} 步`],
+        ['history', '操作动态', '目标操作留下的动态记录，不影响目标本身。', `${Array.isArray(state.plan?.history) ? state.plan.history.length : 0} 条`],
+        ['logs', '运行日志', '挂件排错用的 widget.log；不影响任何规划数据。', 'widget.log'],
+      ];
+      const list = el('div', 'cache-options');
+      let selected = 0;
+      for (const [key, title, hint, count] of options) {
+        const row = el('label', 'cache-option');
+        const input = el('input'); input.type = 'checkbox'; input.name = key; input.dataset.cacheChoice = key; input.checked = choices[key] === true;
+        if (input.checked) selected += 1;
+        const copy = el('span', 'cache-option-text');
+        append(copy, el('span', 'cache-option-title', title), el('span', 'cache-option-hint', hint));
+        append(row, input, copy, el('span', 'cache-option-count', count));
+        append(list, row);
+      }
+      append(form, list, el('p', 'field-hint', '清除后不可撤销；每一项都可以单独勾选。'));
+      const foot = el('div', 'modal-actions');
+      const cancel = button('btn btn-ghost', '取消'); cancel.dataset.action = 'modal-close';
+      const confirm = el('button', 'btn btn-primary', '清除所选'); confirm.type = 'submit'; confirm.id = 'cacheClearBtn'; confirm.disabled = selected === 0;
+      append(foot, cancel, confirm); append(form, foot); append(body, form); append(sheet, body);
+      return;
+    }
+    if (modal.type === 'timer') {
+      append(sheet, modalHeader('计时', '专注一段时间，结束后会自动留一条记录。'));
+      append(sheet, buildTimerModal(goals));
       return;
     }
     if (modal.type === 'completion') {
@@ -543,7 +1156,7 @@
       append(sheet, modalHeader('这些步骤都完成了', `「${goal.title}」的全部 ${goal.steps.length} 个步骤都已勾选。`));
       const body = el('div', 'modal-body');
       append(body, el('p', 'completion-copy', '要把这个目标移入「已完成」吗？'));
-      append(body, el('p', 'field-hint', '选「还没」后，只要步骤没有增减，就不会再自动询问；你之后仍可手动点「标记完成」。如果添加了新步骤，全部勾完时会再次提醒。'));
+      append(body, el('p', 'field-hint', '选「还没」后，不改步骤就不再询问；也可以随时手动标记完成。'));
       const foot = el('div', 'modal-actions');
       const later = button('btn btn-ghost', '还没'); later.dataset.action = 'completion-not-yet'; later.dataset.goal = goal.id;
       const confirmDone = button('btn btn-primary', '已完成'); confirmDone.dataset.action = 'completion-confirm'; confirmDone.dataset.goal = goal.id;
@@ -557,7 +1170,7 @@
       append(sheet, modalHeader(goal.title, `${horizonLabel(goal.horizon)} · ${isAchievement(goal) ? '成就' : statusLabel(goal.status)} · 已完成 ${doneSteps}/${goal.steps.length} 步`));
       const body = el('div', 'modal-body detail-body');
       if (goal.why) append(body, el('p', 'detail-why', goal.why));
-      const dateEditor = el('form', 'date-editor'); dateEditor.id = 'targetDateForm'; dateEditor.dataset.goal = goal.id;
+      const dateEditor = el('form', 'date-editor'); dateEditor.id = 'targetDateForm'; dateEditor.dataset.goal = goal.id; dateEditor.dataset.version = String(goal.version);
       const dateHead = el('div', 'settings-row-between');
       const dateLabel = el('label', 'field-label', '目标日期'); dateLabel.htmlFor = 'detailTargetDate';
       append(dateHead, dateLabel, el('span', 'field-hint', goal.targetDate ? '改完点保存' : '还没有设置日期'));
@@ -569,6 +1182,10 @@
       append(dateEditor, dateHead, dateRow);
       append(body, dateEditor);
       if (goal.completedAt) append(body, el('p', 'detail-meta', `完成时间：${formatTime(goal.completedAt)}`));
+      const focusBlock = buildFocusStats(goal);
+      if (focusBlock) append(body, focusBlock);
+      const checkin = checkinFor(goal);
+      if (goal.horizon === 'long' && (checkin.enabled || checkin.dates.length)) append(body, buildCheckinDetail(goal));
       if (goal.steps.length) {
         const steps = el('ol', 'detail-steps');
         for (const step of goal.steps) {
@@ -591,7 +1208,7 @@
         append(noteHead, el('span', `note-badge note-badge-${note.kind}`, NOTE_LABELS[note.kind] || '备注'), el('span', 'note-time', formatTime(note.updatedAt || note.createdAt)));
         if (modal.editingNoteId === note.id) {
           append(item, noteHead);
-          const form = el('form', 'modal-form note-form'); form.id = 'noteEditForm'; form.dataset.goal = goal.id; form.dataset.note = note.id;
+        const form = el('form', 'modal-form note-form'); form.id = 'noteEditForm'; form.dataset.goal = goal.id; form.dataset.note = note.id; form.dataset.version = String(goal.version);
           append(form, field('类型', selectControl('kind', NOTE_KIND_OPTIONS, note.kind)));
           const textArea = el('textarea', 'input textarea'); textArea.name = 'text'; textArea.required = true; textArea.maxLength = 2000; textArea.rows = 4; textArea.value = note.text;
           append(form, field('内容', textArea));
@@ -609,7 +1226,7 @@
         }
       }
       append(body, notesBlock);
-      const addForm = el('form', 'modal-form note-add-form'); addForm.id = 'noteAddForm'; addForm.dataset.goal = goal.id;
+    const addForm = el('form', 'modal-form note-add-form'); addForm.id = 'noteAddForm'; addForm.dataset.goal = goal.id; addForm.dataset.version = String(goal.version);
       append(addForm, el('h3', 'detail-section-title', '添加建议或备注'));
       append(addForm, field('类型', selectControl('kind', NOTE_KIND_OPTIONS, 'advice')));
       const newText = el('textarea', 'input textarea'); newText.name = 'text'; newText.required = true; newText.maxLength = 2000; newText.rows = 3; newText.placeholder = '写下一条建议、备注或已经确认的决定…';
@@ -624,7 +1241,8 @@
         : null;
       if (toggleFavorite) { toggleFavorite.dataset.action = 'detail-favorite'; toggleFavorite.dataset.goal = goal.id; }
       const finish = button('btn btn-primary', '完成'); finish.dataset.action = 'modal-close';
-      append(foot, editGoal, ...(toggleFavorite ? [toggleFavorite] : []), finish); append(body, foot);
+      const deleteGoal = button('btn btn-danger btn-small', '删除目标'); deleteGoal.dataset.action = 'detail-delete-goal'; deleteGoal.dataset.goal = goal.id;
+      append(foot, editGoal, ...(toggleFavorite ? [toggleFavorite] : []), deleteGoal, finish); append(body, foot);
       append(sheet, body);
       return;
     }
@@ -633,12 +1251,17 @@
       if (modal.goalId && !goal) { state.modal = null; renderModal(); return; }
       append(sheet, modalHeader(goal ? '编辑目标' : '新建目标', goal ? '修改目标本身；步骤在卡片里单独编辑。' : '写下一件最近想做的事，之后可以随时拆步骤。'));
       const form = el('form', 'modal-form'); form.id = 'goalForm';
+      if (goal) form.dataset.version = String(goal.version);
       const title = el('input', 'input'); title.name = 'title'; title.required = true; title.maxLength = 120; title.value = goal ? goal.title : ''; title.placeholder = '例如：把个人网站重新整理一遍';
       append(form, field('标题', title));
-      const row = el('div', 'field-row');
       const horizon = selectControl('horizon', [['short', '短期'], ['long', '长期']], goal ? goal.horizon : (state.defaultHorizon === 'long' ? 'long' : 'short'));
-      const status = selectControl('status', [['active', '进行中'], ['paused', '已暂停'], ['done', '已完成'], ['dropped', '已放弃']], goal ? goal.status : 'active');
-      append(row, field('分类', horizon), field('状态', status)); append(form, row);
+      if (goal) {
+        const row = el('div', 'field-row');
+        const status = selectControl('status', [['active', '进行中'], ['paused', '已暂停'], ['done', '已完成'], ['dropped', '已放弃']], goal.status);
+        append(row, field('分类', horizon), field('状态', status)); append(form, row);
+      } else {
+        append(form, field('分类', horizon));
+      }
       const date = el('input', 'input'); date.type = 'date'; date.name = 'targetDate'; date.value = goal && goal.targetDate ? goal.targetDate : ''; append(form, field('目标日期（可留空）', date));
       const why = el('textarea', 'input textarea'); why.name = 'why'; why.maxLength = 600; why.rows = 3; why.value = goal ? (goal.why || '') : ''; why.placeholder = '为什么想做这件事？可选'; append(form, field('原因 / 背景', why));
       const foot = el('div', 'modal-actions'); const cancel = button('btn btn-ghost', '取消'); cancel.dataset.action = 'modal-close'; const save = el('button', 'btn btn-primary', goal ? '保存修改' : '创建目标'); save.type = 'submit'; append(foot, cancel, save); append(form, foot); append(sheet, form);
@@ -649,7 +1272,7 @@
       const goal = goals.find(g => g.id === modal.goalId); const step = goal?.steps.find(s => s.id === modal.stepId);
       if (!goal || !step) { state.modal = null; renderModal(); return; }
       append(sheet, modalHeader('编辑步骤', `属于「${goal.title}」`));
-      const form = el('form', 'modal-form'); form.id = 'stepForm';
+      const form = el('form', 'modal-form'); form.id = 'stepForm'; form.dataset.version = String(goal.version);
       const title = el('input', 'input'); title.name = 'title'; title.required = true; title.maxLength = 200; title.value = step.title; append(form, field('步骤内容', title));
       const note = el('textarea', 'input textarea'); note.name = 'note'; note.maxLength = 500; note.rows = 3; note.value = step.note || ''; note.placeholder = '补充备注，可选'; append(form, field('备注', note));
       const doneLabel = el('label', 'check-field'); const done = el('input'); done.type = 'checkbox'; done.name = 'done'; done.checked = Boolean(step.done); append(doneLabel, done, el('span', '', '这一步已完成')); append(form, doneLabel);
@@ -665,10 +1288,12 @@
   async function saveGoalForm(form) {
     const data = new FormData(form);
     const title = String(data.get('title') || '').trim(); if (!title) throw new Error('请填写目标标题。');
-    const payload = { title, horizon: String(data.get('horizon')), status: String(data.get('status')), targetDate: String(data.get('targetDate') || '') || null, why: String(data.get('why') || '').trim() };
+    const payload = { title, horizon: String(data.get('horizon')), targetDate: String(data.get('targetDate') || '') || null, why: String(data.get('why') || '').trim() };
     const goal = state.modal?.goalId ? (state.plan?.goals || []).find(g => g.id === state.modal.goalId) : null;
     if (goal) {
-      await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, ...payload });
+      payload.status = String(data.get('status') || goal.status);
+      const expectedVersion = Number(form.dataset.version);
+      await runAction('goal.update', { goalId: goal.id, expectedVersion: Number.isFinite(expectedVersion) && expectedVersion > 0 ? expectedVersion : goal.version, ...payload });
       showToast('目标已保存');
     } else {
       const result = await runAction('goal.add', payload); showToast('目标已创建');
@@ -690,12 +1315,13 @@
     const goal = (state.plan?.goals || []).find(g => g.id === state.modal?.goalId); const step = goal?.steps.find(s => s.id === state.modal?.stepId); if (!goal || !step) throw new Error('这一步已经不存在，请重新打开。');
     const wasDone = step.done;
     const done = data.get('done') === 'on';
-    await runAction('step.update', { goalId: goal.id, stepId: step.id, expectedVersion: goal.version, title, note: String(data.get('note') || '').trim(), done });
+    const expectedVersion = Number(form.dataset.version);
+    await runAction('step.update', { goalId: goal.id, stepId: step.id, expectedVersion: Number.isFinite(expectedVersion) && expectedVersion > 0 ? expectedVersion : goal.version, title, note: String(data.get('note') || '').trim(), done });
     state.modal = null; renderModal(); showToast('步骤已保存');
     if (!wasDone && done) askCompletionIfNeeded(goal.id, true);
   }
   async function applyAppearance(patch) {
-    try { const result = await bridge.window.appearance(patch); state.theme = result.theme || state.theme; state.accent = result.accent || ''; applyAccentPalette(); renderChrome(); if (state.modal?.type === 'appearance') renderModal(); }
+    try { const result = await bridge.window.appearance(patch); state.theme = result.theme || state.theme; state.accent = result.accent || ''; applyWindowState(result); applyAccentPalette(); renderChrome(); if (state.modal?.type === 'appearance') renderModal(); }
     catch (error) { showToast(error?.message || '外观保存失败', true); }
   }
   function syncWindowPreferences(payload) {
@@ -705,11 +1331,13 @@
     state.accent = payload.accent || '';
     state.defaultHorizon = payload.defaultHorizon === 'long' ? 'long' : 'short';
     state.promptOnAllSteps = payload.promptOnAllSteps !== false;
+    state.syncOnStartup = payload.syncOnStartup !== false;
     if (payload.version) state.version = String(payload.version);
   }
   async function applyPreferences(patch) {
     const result = await bridge.window.preferences(patch);
     syncWindowPreferences(result);
+    applyWindowState(result);
     applyAccentPalette();
     renderChrome();
     return result;
@@ -728,15 +1356,39 @@
     if (action === 'section-more') { const key = btn.dataset.section; state.ui.limits[key] = Number.MAX_SAFE_INTEGER; persistUi(); renderContent(); return; }
     if (action === 'section-less') { state.ui.limits[btn.dataset.section] = 3; persistUi(); renderContent(); return; }
     if (action === 'steps-toggle') { const id = btn.dataset.goal; state.ui.steps[id] = !state.ui.steps[id]; persistUi(); renderContent(); return; }
+    if (action === 'quote-next') {
+      nextEncouragement();
+      const quote = nodes.content.querySelector('.summary-quote');
+      const track = quote?.querySelector('.summary-quote-track');
+      if (track) track.textContent = state.encouragement;
+      startSummaryTicker();
+      return;
+    }
     if (action === 'new-goal') { state.modal = { type: 'goal', goalId: null }; renderModal(); return; }
     if (action === 'appearance') { state.modal = { type: 'appearance' }; renderModal(); return; }
     if (action === 'settings') { state.modal = { type: 'settings' }; renderModal(); return; }
+    if (action === 'timer-open') { state.modal = { type: 'timer', timerMode: 'countdown', timerMinutes: 25, timerSeconds: 0, timerGoalId: '', timerStepId: '', timerLabel: '', dailyCheckin: false }; renderModal(); return; }
+    if (action === 'timer-pause') { await runTimerCommand('pause'); return; }
+    if (action === 'timer-resume') { await runTimerCommand('resume'); return; }
+    if (action === 'timer-finish') { await runTimerCommand('finish'); return; }
+    if (action === 'timer-cancel') { await runTimerCommand('cancel'); return; }
     if (action === 'undo') { try { await runUndo(); } catch (error) { showToast(error.message, true); } return; }
     if (action === 'focus-auto') { try { await runAction('focus.set', { goalId: null, stepId: null, note: '' }); showToast('已恢复自动推荐下一步'); } catch (error) { showToast(error.message, true); } return; }
     const goal = (state.plan?.goals || []).find(g => g.id === btn.dataset.goal); if (!goal) return;
     try {
       if (action === 'goal-detail') { state.modal = { type: 'detail', goalId: goal.id, editingNoteId: null }; renderModal(); }
       else if (action === 'goal-edit') { state.modal = { type: 'goal', goalId: goal.id }; renderModal(); }
+      else if (action === 'goal-delete') {
+        if (!window.confirm(`删除目标「${goal.title}」？\n它的步骤和备注会一起移走，可以用“撤销”找回。`)) return;
+        await runAction('goal.delete', { goalId: goal.id, expectedVersion: goal.version });
+        state.ui.steps[goal.id] = false; persistUi(); renderContent();
+        showToast('目标已删除，可用撤销找回');
+      }
+      else if (action === 'checkin-toggle') {
+        const checkin = checkinFor(goal);
+        await runAction('checkin.set', { goalId: goal.id, expectedVersion: goal.version, date: localDateKey(), checked: !checkin.checkedToday });
+        showToast(checkin.checkedToday ? '已取消今日打卡' : '今日打卡已记下');
+      }
       else if (action === 'goal-done') { await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, status: 'done' }); showToast('目标已完成，已收进「已完成」'); }
       else if (action === 'goal-restore') { await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, status: 'active' }); showToast('目标已恢复为进行中'); }
       else if (action === 'goal-favorite') {
@@ -762,7 +1414,7 @@
     const backdrop = el('div', 'modal-backdrop'); const sheet = el('div', 'modal-sheet'); sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-modal', 'true'); backdrop.append(sheet); nodes.modalRoot.append(backdrop);
     const goal = (state.plan?.goals || []).find(g => g.id === modal.goalId);
     append(sheet, modalHeader('添加步骤', goal ? `属于「${goal.title}」` : ''));
-    const form = el('form', 'modal-form'); form.id = 'newStepForm';
+    const form = el('form', 'modal-form'); form.id = 'newStepForm'; form.dataset.version = String(modal.version ?? '');
     const input = el('input', 'input'); input.name = 'title'; input.required = true; input.maxLength = 200; input.placeholder = '例如：列出要保留的页面'; append(form, field('下一步要做什么', input));
     const foot = el('div', 'modal-actions'); const cancel = button('btn btn-ghost', '取消'); cancel.dataset.action = 'modal-close'; const save = el('button', 'btn btn-primary', '添加步骤'); save.type = 'submit'; append(foot, cancel, save); append(form, foot); append(sheet, form);
     setTimeout(() => input.focus(), 0);
@@ -778,6 +1430,43 @@
     if (targetAction === 'modal-close' || targetAction === 'modal-backdrop') { state.modal = null; renderModal(); return; }
     if (targetAction === 'appearance-theme') { await applyAppearance({ theme: btn.dataset.value }); return; }
     if (targetAction === 'appearance-accent') { await applyAppearance({ accent: btn.dataset.value }); return; }
+    if (targetAction === 'open-cache') { openCacheModal(); return; }
+    if (targetAction === 'timer-history-clear') {
+      try {
+        const result = await bridge.timer.historyClear();
+        if (!result?.ok) throw new Error(result?.error || '清空计时记录失败，请重试。');
+        applyTimer(result.snapshot);
+        showToast(result.removedCount ? '计时记录已清空' : '计时记录本来就是空的');
+      } catch (error) { showToast(error?.message || '清空计时记录失败，请重试。', true); }
+      return;
+    }
+    if (targetAction === 'timer-history-delete') {
+      const id = btn.dataset.id;
+      if (!id) return;
+      try {
+        const result = await bridge.timer.historyDelete(id);
+        if (!result?.ok) throw new Error(result?.error || '删除计时记录失败，请重试。');
+        applyTimer(result.snapshot);
+        showToast('已删除这条计时记录');
+      } catch (error) { showToast(error?.message || '删除计时记录失败，请重试。', true); }
+      return;
+    }
+    if (targetAction === 'timer-mode') {
+      const previousMode = state.modal.timerMode;
+      captureTimerDraft();
+      const nextMode = ['stopwatch', 'pomodoro'].includes(btn.dataset.value) ? btn.dataset.value : 'countdown';
+      state.modal.timerMode = nextMode; state.modal.timerStepId = '';
+      if (nextMode === 'pomodoro' && previousMode !== 'pomodoro') { state.modal.timerMinutes = 25; state.modal.timerSeconds = 0; }
+      renderModal(); return;
+    }
+    if (targetAction === 'timer-preset') {
+      const activeMode = state.modal.timerMode === 'pomodoro' ? 'pomodoro' : 'countdown';
+      captureTimerDraft(); state.modal.timerMode = activeMode; state.modal.timerMinutes = Number(btn.dataset.minutes); state.modal.timerSeconds = 0; renderModal(); return;
+    }
+    if (targetAction === 'timer-pause') { await runTimerCommand('pause'); return; }
+    if (targetAction === 'timer-resume') { await runTimerCommand('resume'); return; }
+    if (targetAction === 'timer-finish') { await runTimerCommand('finish'); return; }
+    if (targetAction === 'timer-cancel') { await runTimerCommand('cancel'); return; }
     if (targetAction === 'settings-default-horizon') {
       const horizon = btn.dataset.value === 'long' ? 'long' : 'short';
       try {
@@ -818,6 +1507,36 @@
       } catch (error) { showToast(error?.message || '日期保存失败', true); }
       return;
     }
+    if (targetAction === 'detail-delete-goal') {
+      const goal = (state.plan?.goals || []).find(item => item.id === btn.dataset.goal); if (!goal) { state.modal = null; renderModal(); return; }
+      if (!window.confirm(`删除目标「${goal.title}」？\n它的步骤和备注会一起移走，可以用“撤销”找回。`)) return;
+      try {
+        await runAction('goal.delete', { goalId: goal.id, expectedVersion: goal.version });
+        state.modal = null; renderModal(); showToast('目标已删除，可用撤销找回');
+      } catch (error) { showToast(error?.message || '删除失败，请重试。', true); }
+      return;
+    }
+    if (targetAction === 'checkin-disable' || targetAction === 'checkin-toggle' || targetAction === 'checkin-day-toggle') {
+      const goal = (state.plan?.goals || []).find(item => item.id === btn.dataset.goal); if (!goal) { state.modal = null; renderModal(); return; }
+      try {
+        const checkin = checkinFor(goal);
+        if (targetAction === 'checkin-disable') {
+          await runAction('checkin.disable', { goalId: goal.id, expectedVersion: goal.version });
+          showToast('已关闭每日打卡，历史记录仍保留');
+        } else if (targetAction === 'checkin-toggle') {
+          await runAction('checkin.set', { goalId: goal.id, expectedVersion: goal.version, date: localDateKey(), checked: !checkin.checkedToday });
+          showToast(checkin.checkedToday ? '已取消今日打卡' : '今日打卡已记下');
+        } else {
+          const date = String(btn.dataset.date || '');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+          const checked = !checkin.dates.includes(date);
+          await runAction('checkin.set', { goalId: goal.id, expectedVersion: goal.version, date, checked });
+          showToast(checked ? `已补记 ${date} 的打卡` : `已取消 ${date} 的打卡`);
+        }
+        if (state.modal?.type === 'detail' && state.modal.goalId === goal.id) { state.modal.editingNoteId = null; renderModal(); }
+      } catch (error) { showToast(error?.message || '打卡记录保存失败', true); }
+      return;
+    }
     if (targetAction === 'detail-edit-goal') { state.modal = { type: 'goal', goalId: btn.dataset.goal }; renderModal(); return; }
     if (targetAction === 'detail-favorite') {
       const goal = (state.plan?.goals || []).find(g => g.id === btn.dataset.goal); if (!goal) return;
@@ -846,6 +1565,54 @@
   });
   nodes.modalRoot.addEventListener('change', async (event) => {
     if (event.target.id === 'customAccent') await applyAppearance({ accent: event.target.value });
+    if (event.target.dataset?.cacheChoice) {
+      if (state.modal?.type !== 'cache') return;
+      state.modal.cacheChoices = state.modal.cacheChoices || {};
+      state.modal.cacheChoices[event.target.dataset.cacheChoice] = Boolean(event.target.checked);
+      const confirm = document.getElementById('cacheClearBtn');
+      if (confirm) confirm.disabled = !Object.values(state.modal.cacheChoices).some(Boolean);
+      return;
+    }
+    if (event.target.id === 'timerDailyCheckin') {
+      if (state.modal?.type === 'timer' && !state.timer?.active) state.modal.dailyCheckin = Boolean(event.target.checked);
+      return;
+    }
+    if (event.target.id === 'timerGoal' || event.target.id === 'timerStep') {
+      if (state.modal?.type !== 'timer' || state.timer?.active) return;
+      if (event.target.id === 'timerGoal') {
+        captureTimerDraft(); state.modal.timerGoalId = String(event.target.value || ''); state.modal.timerStepId = '';
+        const nextGoal = (state.plan?.goals || []).find(goal => goal.id === state.modal.timerGoalId);
+        state.modal.dailyCheckin = Boolean(nextGoal?.checkin?.enabled);
+        renderModal();
+      } else {
+        captureTimerDraft();
+      }
+      return;
+    }
+    if (event.target.id === 'edgeDock') {
+      const enabled = event.target.checked;
+      try {
+        await applyPreferences({ edgeDock: enabled });
+        if (state.modal?.type === 'settings') renderModal();
+        showToast(enabled ? '已开启顶部贴边收纳' : '已关闭顶部贴边收纳');
+      } catch (error) {
+        showToast(error?.message || '设置保存失败', true);
+        if (state.modal?.type === 'settings') renderModal();
+      }
+      return;
+    }
+    if (event.target.id === 'syncOnStartup') {
+      const enabled = event.target.checked;
+      try {
+        await applyPreferences({ syncOnStartup: enabled });
+        if (state.modal?.type === 'settings') renderModal();
+        showToast(enabled ? '已开启：DSH 启动时会通知主对话同步' : '已关闭启动通知；仍会本地检查和清理，手动检查仍可使用');
+      } catch (error) {
+        showToast(error?.message || '设置保存失败', true);
+        if (state.modal?.type === 'settings') renderModal();
+      }
+      return;
+    }
     if (event.target.id === 'retentionDays') {
       const value = event.target.value;
       if (value === 'custom') { state.modal.customRetention = true; state.modal.customRetentionValue = ''; renderModal(); return; }
@@ -869,6 +1636,9 @@
       }
     }
   });
+  nodes.modalRoot.addEventListener('input', (event) => {
+    if (event.target.id === 'timerMinutes' || event.target.id === 'timerSeconds' || event.target.id === 'timerLabel') captureTimerDraft();
+  });
   nodes.modalRoot.addEventListener('submit', async (event) => {
     event.preventDefault(); const form = event.target;
     try {
@@ -878,7 +1648,8 @@
         const goal = (state.plan?.goals || []).find(g => g.id === form.dataset.goal); if (!goal) throw new Error('目标已经不存在。');
         const value = String(new FormData(form).get('targetDate') || '').trim() || null;
         if (value === (goal.targetDate || null)) { showToast(value ? '目标日期没有变化' : '还没有设置目标日期'); return; }
-        await runAction('goal.update', { goalId: goal.id, expectedVersion: goal.version, targetDate: value });
+        const expectedVersion = Number(form.dataset.version);
+        await runAction('goal.update', { goalId: goal.id, expectedVersion: Number.isFinite(expectedVersion) && expectedVersion > 0 ? expectedVersion : goal.version, targetDate: value });
         if (state.modal?.type === 'detail' && state.modal.goalId === goal.id) { state.modal.editingNoteId = null; renderModal(); }
         showToast(value ? `目标日期已改为 ${value}` : '已清除目标日期');
       }
@@ -892,28 +1663,164 @@
       else if (form.id === 'noteAddForm' || form.id === 'noteEditForm') {
         const data = new FormData(form); const kind = String(data.get('kind') || 'note'); const text = String(data.get('text') || '').trim(); if (!text) throw new Error('请填写建议或备注内容。');
         const goal = (state.plan?.goals || []).find(g => g.id === form.dataset.goal); if (!goal) throw new Error('目标已经不存在。');
-        if (form.id === 'noteAddForm') await runAction('note.add', { goalId: goal.id, expectedVersion: goal.version, kind, text });
-        else await runAction('note.update', { goalId: goal.id, noteId: form.dataset.note, expectedVersion: goal.version, kind, text });
+        const expectedVersion = Number(form.dataset.version);
+        const version = Number.isFinite(expectedVersion) && expectedVersion > 0 ? expectedVersion : goal.version;
+        if (form.id === 'noteAddForm') await runAction('note.add', { goalId: goal.id, expectedVersion: version, kind, text });
+        else await runAction('note.update', { goalId: goal.id, noteId: form.dataset.note, expectedVersion: version, kind, text });
         state.modal = { type: 'detail', goalId: goal.id, editingNoteId: null }; renderModal(); showToast(form.id === 'noteAddForm' ? '建议/备注已添加' : '建议/备注已更新');
       }
       else if (form.id === 'newStepForm') {
         const data = new FormData(form); const title = String(data.get('title') || '').trim(); if (!title) throw new Error('请填写步骤内容。');
         const modal = state.modal; const goal = (state.plan?.goals || []).find(g => g.id === modal?.goalId); if (!goal) throw new Error('目标已不存在。');
-        await runAction('step.add', { goalId: goal.id, expectedVersion: goal.version, title }); state.modal = null; renderModal(); showToast('步骤已添加');
+        const expectedVersion = Number(form.dataset.version);
+        await runAction('step.add', { goalId: goal.id, expectedVersion: Number.isFinite(expectedVersion) && expectedVersion > 0 ? expectedVersion : goal.version, title }); state.modal = null; renderModal(); showToast('步骤已添加');
+      }
+      else if (form.id === 'undoLimitForm') {
+        const raw = String(new FormData(form).get('undoLimit') || '').trim();
+        const limit = Number(raw);
+        if (!raw || !Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error('撤销步数请输入 1–20 的整数。');
+        await runAction('settings.update', { undoLimit: limit });
+        if (state.modal?.type === 'settings') renderModal();
+        showToast(`撤销步数已设为 ${limit} 步`);
+      }
+      else if (form.id === 'cacheForm') {
+        const data = new FormData(form);
+        const options = {
+          timerHistory: data.get('timerHistory') === 'on',
+          undoStack: data.get('undoStack') === 'on',
+          history: data.get('history') === 'on',
+          logs: data.get('logs') === 'on',
+        };
+        if (!Object.values(options).some(Boolean)) throw new Error('请先勾选要清除的缓存。');
+        const confirm = document.getElementById('cacheClearBtn');
+        if (confirm) { confirm.disabled = true; confirm.textContent = '正在清除…'; }
+        try {
+          const result = await bridge.cache.clear(options);
+          if (!result?.ok) throw new Error((result?.errors || []).join('；') || '清除失败，请重试。');
+          if (result.snapshot) applyPlan(result.snapshot);
+          if (result.timer) applyTimer(result.timer);
+          state.modal = null; renderModal();
+          const removed = result.removed || {};
+          const parts = [];
+          if (options.timerHistory) parts.push(`${removed.timerHistory || 0} 条计时记录`);
+          if (options.undoStack) parts.push(`${removed.undoStack || 0} 步撤销`);
+          if (options.history) parts.push(`${removed.history || 0} 条操作动态`);
+          if (options.logs) parts.push('运行日志');
+          showToast(parts.length ? `已清除：${parts.join('、')}` : '所选缓存已是空的');
+        } catch (error) {
+          if (confirm) { confirm.disabled = false; confirm.textContent = '清除所选'; }
+          throw error;
+        }
+      }
+      else if (form.id === 'timerForm') {
+        const data = new FormData(form);
+        const mode = ['stopwatch', 'pomodoro'].includes(state.modal?.timerMode) ? state.modal.timerMode : 'countdown';
+        let durationSec = null;
+        if (isCountdownMode(mode)) {
+          const minutes = Number(data.get('minutes'));
+          const seconds = Number(data.get('seconds'));
+          if (!Number.isInteger(minutes) || !Number.isInteger(seconds) || minutes < 0 || minutes > 1440 || seconds < 0 || seconds > 59 || minutes * 60 + seconds < 1 || minutes * 60 + seconds > 86400) {
+            throw new Error('计时时长需在 1 秒到 24 小时之间（分钟 0–1440，秒 0–59）。');
+          }
+          durationSec = minutes * 60 + seconds;
+        }
+        let goalId = String(data.get('goalId') || '') || null;
+        let stepId = String(data.get('stepId') || '') || null;
+        const linked = (state.plan?.goals || []).find(goal => goal.id === goalId);
+        if (!linked || !['active', 'paused'].includes(linked.status)) { goalId = null; stepId = null; }
+        else if (!linked.steps.some(step => step.id === stepId && !step.done)) stepId = null;
+        const dailyCheckin = Boolean(goalId && linked?.horizon === 'long' && data.get('dailyCheckin') === 'on');
+        const label = String(data.get('label') || '').trim();
+        const result = await bridge.timer.start({ mode, durationSec, goalId, stepId, label, dailyCheckin });
+        if (!result?.ok) throw new Error(result?.error || '开始计时失败。');
+        applyTimer(result.snapshot);
+        showToast(mode === 'countdown' ? `倒计时开始 · ${formatDurationText(durationSec)}` : mode === 'pomodoro' ? `番茄钟开始 · ${formatDurationText(durationSec)}` : '正计时开始');
       }
     } catch (error) { showToast(error?.message || '保存失败，请重试', true); }
   });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && state.modal) { state.modal = null; renderModal(); } });
 
-  nodes.appearanceBtn.addEventListener('click', () => { state.modal = { type: 'appearance' }; renderModal(); });
-  nodes.pinBtn.addEventListener('click', async () => { try { const result = await bridge.window.pin(); state.pinned = Boolean(result.pinned); renderChrome(); } catch { /* keep prior state */ } });
+  nodes.appearanceBtn.addEventListener('click', async () => {
+    const next = THEME_NEXT[state.theme] || 'light';
+    try {
+      const result = await bridge.window.appearance({ theme: next });
+      state.theme = result.theme || next;
+      applyWindowState(result); applyAccentPalette(); renderChrome();
+      showToast(`主题已切换为「${THEME_LABELS[state.theme] || THEME_LABELS.system}」`);
+    } catch (error) { showToast(error?.message || '主题切换失败', true); }
+  });
+  if (nodes.ballModeBtn) nodes.ballModeBtn.addEventListener('click', async () => {
+    try {
+      state.modal = null; renderModal();
+      const result = await bridge.window.setBall(true);
+      applyWindowState(result);
+    } catch (error) { showToast(error?.message || '无法收成悬浮球', true); }
+  });
+  nodes.pinBtn.addEventListener('click', async () => { try { const result = await bridge.window.pin(); syncWindowPreferences(result); applyWindowState(result); renderChrome(); } catch { /* keep prior state */ } });
   nodes.minBtn.addEventListener('click', () => { bridge.window.minimize(); });
   nodes.closeBtn.addEventListener('click', () => { bridge.window.close(); });
 
-  if (!bridge) { state.error = '挂件桥接不可用，请重新打开规划台。'; renderChrome(); renderContent(); return; }
+  if (!bridge) { state.error = '挂件桥接不可用，请重新打开日行。'; renderChrome(); renderContent(); return; }
   bridge.onPlan(applyPlan);
-  bridge.window.onChanged(payload => { if (!payload) return; syncWindowPreferences(payload); applyAccentPalette(); renderChrome(); });
-  Promise.all([bridge.readPlan(), bridge.window.state()]).then(([payload, win]) => {
-    syncWindowPreferences(win); applyAccentPalette(); applyPlan(payload);
+  bridge.window.onChanged(payload => { if (!payload) return; syncWindowPreferences(payload); applyWindowState(payload); applyAccentPalette(); renderChrome(); });
+  bridge.timer.onChanged(snapshot => applyTimer(snapshot));
+  bridge.timer.onCompleted(() => { showToast('计时完成，已保存记录'); });
+  if (nodes.ballMainBtn) nodes.ballMainBtn.addEventListener('click', async () => {
+    try {
+      const result = await bridge.window.setBall(false);
+      applyWindowState(result);
+      state.modal = { type: 'timer', timerMode: 'countdown', timerMinutes: 25, timerSeconds: 0, timerGoalId: '', timerStepId: '', timerLabel: '', dailyCheckin: false };
+      renderModal();
+    } catch (error) { showToast(error?.message || '无法打开计时', true); }
+  });
+  if (nodes.ballPanelBtn) nodes.ballPanelBtn.addEventListener('click', async () => {
+    try { const result = await bridge.window.setBall(false); applyWindowState(result); }
+    catch (error) { showToast(error?.message || '无法打开面板', true); }
+  });
+  let ballPointer = null;
+  let ballDragQueue = Promise.resolve();
+  let ballLastDragAt = 0;
+  function queueBallDrag(phase) {
+    ballDragQueue = ballDragQueue.then(() => bridge.window.ballDrag(phase)).catch(() => {});
+    return ballDragQueue;
+  }
+  if (nodes.ballCompact) {
+    nodes.ballCompact.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (state.windowState.ballExpanded) return;
+      ballPointer = { id: event.pointerId, x: event.screenX, y: event.screenY, dragging: false };
+      try { nodes.ballCompact.setPointerCapture(event.pointerId); } catch { /* capture is best-effort */ }
+    });
+    nodes.ballCompact.addEventListener('pointermove', (event) => {
+      if (!ballPointer || event.pointerId !== ballPointer.id) return;
+      if (!ballPointer.dragging) {
+        if (Math.hypot(event.screenX - ballPointer.x, event.screenY - ballPointer.y) < 5) return;
+        ballPointer.dragging = true;
+        ballLastDragAt = Date.now();
+        queueBallDrag('start');
+      }
+      queueBallDrag('move');
+    });
+    const finishBallDrag = (event) => {
+      if (!ballPointer || event.pointerId !== ballPointer.id) return;
+      const dragged = ballPointer.dragging;
+      ballPointer = null;
+      try { if (nodes.ballCompact.hasPointerCapture(event.pointerId)) nodes.ballCompact.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+      if (dragged) { ballLastDragAt = Date.now(); queueBallDrag('end'); }
+    };
+    nodes.ballCompact.addEventListener('pointerup', finishBallDrag);
+    nodes.ballCompact.addEventListener('pointercancel', finishBallDrag);
+  }
+  if (nodes.ballCompact) nodes.ballCompact.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    if (Date.now() - ballLastDragAt < 350) return;
+    try {
+      const result = await bridge.window.ballToggle();
+      if (result) applyWindowState(result);
+    } catch (error) { showToast(error?.message || '无法展开悬浮球', true); }
+  });
+  setInterval(refreshClockTexts, 1000);
+  Promise.all([bridge.readPlan(), bridge.window.state(), bridge.timer.get()]).then(([payload, win, timerSnapshot]) => {
+    syncWindowPreferences(win); state.timer = timerSnapshot || null; applyWindowState(win); applyAccentPalette(); applyPlan(payload); applyTimer(timerSnapshot);
   }).catch(error => { state.error = `读取规划数据失败：${error && error.message ? error.message : '未知错误'}`; renderChrome(); renderContent(); });
 })();

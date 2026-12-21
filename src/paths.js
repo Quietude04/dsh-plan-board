@@ -30,23 +30,15 @@ export function migrateLegacyData(root, legacy = legacyDataRoot()) {
   let copied = 0;
   try {
     mkdirSync(to, { recursive: true });
+    // Migration is a one-time data rescue. Later launches must never rewrite
+    // the user's desktop preferences (for example, force autostart back on).
+    if (existsSync(join(to, 'migration.json'))) return { migrated: false, root: to };
     for (const name of PORTABLE_FILES) {
       const target = join(to, name);
       const source = join(from, name);
       if (existsSync(target) || !existsSync(source)) continue;
       copyFileSync(source, target);
       copied += 1;
-    }
-    // The user explicitly asked for the board to open at Windows login.
-    const settingsFile = join(to, 'settings.json');
-    if (existsSync(settingsFile)) {
-      try {
-        const settings = JSON.parse(readFileSync(settingsFile, 'utf8'));
-        if (settings.autostart !== true) {
-          settings.autostart = true;
-          writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8');
-        }
-      } catch { /* leave an unreadable old settings file untouched */ }
     }
     if (copied > 0) writeFileSync(join(to, 'migration.json'), JSON.stringify({ from, at: new Date().toISOString() }, null, 2) + '\n', 'utf8');
   } catch {

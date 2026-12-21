@@ -1,20 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { deriveNext, progressOf, publicGoal, statsOf, summarize } from './view.js';
+import { deriveNext, localDateKey, progressOf, publicGoal, statsOf, summarize } from './view.js';
 
 export const HORIZONS = ['short', 'long'];
 export const STATUSES = ['active', 'paused', 'done', 'dropped'];
 export const NOTE_KINDS = ['note', 'advice', 'decision'];
-export const MUTATING_ACTIONS = ['goal.add', 'goal.update', 'step.add', 'step.update', 'step.remove', 'focus.set', 'note.add', 'note.update', 'note.remove', 'settings.update', 'completion.dismiss'];
+export const MUTATING_ACTIONS = ['goal.add', 'goal.update', 'goal.delete', 'step.add', 'step.update', 'step.remove', 'focus.set', 'note.add', 'note.update', 'note.remove', 'settings.update', 'completion.dismiss', 'checkin.enable', 'checkin.disable', 'checkin.set'];
 export const DEFAULT_RETENTION_DAYS = 90;
 export const MIN_RETENTION_DAYS = 7;
 export const MAX_RETENTION_DAYS = 3650;
+export const UNDO_LIMIT = 5;
+export const MIN_UNDO_LIMIT = 1;
+export const MAX_UNDO_LIMIT = 20;
 export const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
 const DEFAULT_FOCUS = () => ({ goalId: null, stepId: null, note: '' });
-const DEFAULT_SETTINGS = () => ({ completedRetentionDays: DEFAULT_RETENTION_DAYS });
+const DEFAULT_SETTINGS = () => ({ completedRetentionDays: DEFAULT_RETENTION_DAYS, undoLimit: UNDO_LIMIT });
 const DEFAULT_CLEANUP = () => ({ lastRunAt: null, lastRemovedCount: 0, lastRemovedTitles: [] });
+const DEFAULT_CHECKIN = () => ({ enabled: false, dates: [], startedOn: null });
 const NOTE_LABELS = { note: '备注', advice: '建议', decision: '已确认的决定' };
 export function emptyData() {
   return {
@@ -81,12 +85,28 @@ function ensureNoteCounter(data) {
   data.counters.note = maximum;
 }
 
+export function ensureCheckin(goal) {
+  if (!goal.checkin || typeof goal.checkin !== 'object') goal.checkin = DEFAULT_CHECKIN();
+  if (typeof goal.checkin.enabled !== 'boolean') goal.checkin.enabled = false;
+  if (!Array.isArray(goal.checkin.dates)) goal.checkin.dates = [];
+  goal.checkin.dates = [...new Set(goal.checkin.dates.filter(item => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)))].sort();
+  if (typeof goal.checkin.startedOn !== 'string') goal.checkin.startedOn = null;
+  return goal.checkin;
+}
+
 function validRetentionDays(value) {
   return Number.isSafeInteger(value) && (value === 0 || (value >= MIN_RETENTION_DAYS && value <= MAX_RETENTION_DAYS));
 }
 
 function retentionDays(value) {
   if (!validRetentionDays(value)) throw fail(`保留天数必须是 0（永不自动清理）或 ${MIN_RETENTION_DAYS}–${MAX_RETENTION_DAYS} 之间的整数。`);
+  return value;
+}
+
+export function undoLimitValue(value) {
+  if (!Number.isSafeInteger(value) || value < MIN_UNDO_LIMIT || value > MAX_UNDO_LIMIT) {
+    throw fail(`撤销步数必须是 ${MIN_UNDO_LIMIT}–${MAX_UNDO_LIMIT} 之间的整数。`);
+  }
   return value;
 }
 
@@ -111,6 +131,10 @@ export function normalizeData(data) {
   if (!data || typeof data !== 'object') return data;
   if (!data.settings || typeof data.settings !== 'object') data.settings = DEFAULT_SETTINGS();
   if (data.settings.completedRetentionDays === undefined) data.settings.completedRetentionDays = DEFAULT_RETENTION_DAYS;
+  if (!Number.isSafeInteger(data.settings.undoLimit) || data.settings.undoLimit < MIN_UNDO_LIMIT || data.settings.undoLimit > MAX_UNDO_LIMIT) data.settings.undoLimit = UNDO_LIMIT;
+  if (Array.isArray(data.undoStack) && data.undoStack.length > data.settings.undoLimit) {
+    data.undoStack.splice(0, data.undoStack.length - data.settings.undoLimit);
+  }
   if (!data.cleanup || typeof data.cleanup !== 'object') data.cleanup = DEFAULT_CLEANUP();
   if (data.cleanup.lastRunAt === undefined) data.cleanup.lastRunAt = null;
   if (data.cleanup.lastRemovedCount === undefined) data.cleanup.lastRemovedCount = 0;
@@ -126,6 +150,7 @@ export function normalizeData(data) {
       goal.completedAt = null;
     }
     if (typeof goal.completionPromptDismissedFor !== 'string') goal.completionPromptDismissedFor = '';
+    ensureCheckin(goal);
   }
   return data;
 }
@@ -138,7 +163,7 @@ function assertValid(data) {
   if (data.counters.note !== undefined && (!Number.isSafeInteger(data.counters.note) || data.counters.note < 0)) throw invalid();
   if (!Array.isArray(data.goals) || !Array.isArray(data.history) || !Array.isArray(data.undoStack)) throw invalid();
   if (!data.focus || !('goalId' in data.focus) || !('stepId' in data.focus) || typeof data.focus.note !== 'string') throw invalid();
-  if (!data.settings || !validRetentionDays(data.settings.completedRetentionDays)) throw invalid();
+  if (!data.settings || !validRetentionDays(data.settings.completedRetentionDays) || !Number.isSafeInteger(data.settings.undoLimit) || data.settings.undoLimit < MIN_UNDO_LIMIT || data.settings.undoLimit > MAX_UNDO_LIMIT) throw invalid();
   if (!data.cleanup || (data.cleanup.lastRunAt !== null && typeof data.cleanup.lastRunAt !== 'string') || !Number.isSafeInteger(data.cleanup.lastRemovedCount) || data.cleanup.lastRemovedCount < 0 || !Array.isArray(data.cleanup.lastRemovedTitles) || data.cleanup.lastRemovedTitles.some(title => typeof title !== 'string')) throw invalid();
   const goalIds = new Set();
   const stepIds = new Set();
@@ -153,6 +178,11 @@ function assertValid(data) {
     if (goal.favoritedAt !== undefined && goal.favoritedAt !== null && typeof goal.favoritedAt !== 'string') throw invalid();
     if (goal.completedAt !== undefined && goal.completedAt !== null && typeof goal.completedAt !== 'string') throw invalid();
     if (goal.completionPromptDismissedFor !== undefined && typeof goal.completionPromptDismissedFor !== 'string') throw invalid();
+    if (goal.checkin !== undefined) {
+      const checkin = goal.checkin;
+      if (!checkin || typeof checkin !== 'object' || typeof checkin.enabled !== 'boolean' || !Array.isArray(checkin.dates) || !checkin.dates.every(item => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)) || (checkin.startedOn !== null && typeof checkin.startedOn !== 'string')) throw invalid();
+      if (checkin.enabled && goal.horizon !== 'long') throw invalid();
+    }
     const noteIds = new Set();
     if ((goal.notes || []).length > 30) throw invalid();
     for (const note of goal.notes || []) {
@@ -225,7 +255,7 @@ export class PlanStore {
         await new Promise(resolve => setTimeout(resolve, 30));
       }
     }
-    throw fail('规划台正在保存，请稍后重试。', 409);
+    throw fail('日行正在保存，请稍后重试。', 409);
   }
 
   async save(data) {
@@ -257,7 +287,8 @@ export class PlanStore {
       sessionId,
       state: clone({ goals: data.goals, focus: data.focus, counters: data.counters, settings: data.settings }),
     });
-    if (data.undoStack.length > 20) data.undoStack.splice(0, data.undoStack.length - 20);
+    const limit = data.settings?.undoLimit ?? UNDO_LIMIT;
+    if (data.undoStack.length > limit) data.undoStack.splice(0, data.undoStack.length - limit);
   }
 
   removeExpired(data, days, nowMs, now) {
@@ -328,6 +359,7 @@ export class PlanStore {
           favoritedAt: null,
           completedAt: null,
           completionPromptDismissedFor: '',
+          checkin: DEFAULT_CHECKIN(),
           version: 1,
           createdAt: now,
           updatedAt: now,
@@ -359,7 +391,10 @@ export class PlanStore {
         if (args.title !== undefined) goal.title = text(args.title, '目标标题', 120);
         if (args.why !== undefined) goal.why = text(args.why, '目标原因', 600, { empty: true });
         if (args.targetDate !== undefined) goal.targetDate = dateValue(args.targetDate);
-        if (args.horizon !== undefined) goal.horizon = args.horizon;
+        if (args.horizon !== undefined) {
+          goal.horizon = args.horizon;
+          if (goal.horizon === 'short') ensureCheckin(goal).enabled = false;
+        }
         if (args.status !== undefined) {
           const previousStatus = goal.status;
           const wasDone = goal.status === 'done';
@@ -384,6 +419,15 @@ export class PlanStore {
         this.log(data, action, `修改${args.horizon !== undefined ? (goal.horizon === 'short' ? '短期' : '长期') : ''}目标「${goal.title}」（${changed}）`, sessionId, now);
         return { updated: { goalId: goal.id, version: goal.version, goal: publicGoal(goal) }, message: '目标已更新。' };
       }
+      case 'goal.delete': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先刷新后再试。', 409);
+        this.pushUndo(data, `删除目标「${goal.title}」`, sessionId, now);
+        data.goals = data.goals.filter(item => item.id !== goal.id);
+        if (data.focus.goalId === goal.id) data.focus = DEFAULT_FOCUS();
+        this.log(data, action, `删除目标「${goal.title}」`, sessionId, now);
+        return { removed: { goalId: goal.id, title: goal.title, horizon: goal.horizon, status: goal.status, version: goal.version }, message: '目标已删除，可用撤销恢复。' };
+      }
       case 'completion.dismiss': {
         const goal = this.findGoal(data, args.goalId);
         if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先刷新后再试。', 409);
@@ -397,6 +441,47 @@ export class PlanStore {
         this.touch(goal, now);
         this.log(data, action, `暂不把目标「${goal.title}」标记为已完成`, sessionId, now);
         return { dismissed: { goalId: goal.id, version: goal.version, signature }, message: '好的，之后可以手动标记完成；添加新步骤后会再次提醒。' };
+      }
+      case 'checkin.enable':
+      case 'checkin.disable': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先刷新后再试。', 409);
+        if (goal.horizon !== 'long') throw fail('只有长期目标可以开启每日打卡。');
+        if (goal.status !== 'active' && goal.status !== 'paused') throw fail('只有进行中或暂停的长期目标可以每日打卡。');
+        const checkin = ensureCheckin(goal);
+        const want = action === 'checkin.enable';
+        if (checkin.enabled === want) {
+          return { checkin: { goalId: goal.id, version: goal.version, goal: publicGoal(goal), ...checkin }, message: want ? '每日打卡已经开启。' : '每日打卡已经关闭，历史记录仍保留。' };
+        }
+        this.pushUndo(data, `${want ? '开启' : '关闭'}目标「${goal.title}」的每日打卡`, sessionId, now);
+        checkin.enabled = want;
+        if (want && !checkin.startedOn) checkin.startedOn = localDateKey(new Date(now));
+        this.touch(goal, now);
+        this.log(data, action, `${want ? '开启' : '关闭'}目标「${goal.title}」的每日打卡`, sessionId, now);
+        return { checkin: { goalId: goal.id, version: goal.version, goal: publicGoal(goal), ...checkin }, message: want ? '每日打卡已开启，每天完成后点一下「今日已打卡」。' : '每日打卡已关闭，历史打卡记录仍保留。' };
+      }
+      case 'checkin.set': {
+        const goal = this.findGoal(data, args.goalId);
+        if (expectedVersion(args.expectedVersion) !== goal.version) throw fail('该目标已在别处更新，请先刷新后再试。', 409);
+        if (goal.horizon !== 'long') throw fail('只有长期目标可以每日打卡。');
+        if (goal.status !== 'active' && goal.status !== 'paused') throw fail('只有进行中或暂停的长期目标可以每日打卡。');
+        const checkin = ensureCheckin(goal);
+        if (!checkin.enabled) throw fail('请先开启这个长期目标的每日打卡。');
+        if (typeof args.checked !== 'boolean') throw fail('checked 必须是 true 或 false。');
+        const date = dateValue(args.date ?? localDateKey(new Date(now)));
+        if (!date) throw fail('请提供打卡日期，格式为 YYYY-MM-DD。');
+        const today = localDateKey(new Date(now));
+        if (date > today) throw fail('不能为未来的日期打卡。');
+        const had = checkin.dates.includes(date);
+        if (args.checked === had) {
+          return { checkin: { goalId: goal.id, date, checked: had, version: goal.version, goal: publicGoal(goal), ...checkin }, message: '打卡记录没有变化。' };
+        }
+        this.pushUndo(data, `${args.checked ? '完成' : '取消'}目标「${goal.title}」${date} 的打卡`, sessionId, now);
+        if (args.checked) checkin.dates.push(date); else checkin.dates = checkin.dates.filter(item => item !== date);
+        checkin.dates = [...new Set(checkin.dates)].sort();
+        this.touch(goal, now);
+        this.log(data, action, `${args.checked ? '完成' : '取消'}目标「${goal.title}」${date} 的每日打卡`, sessionId, now);
+        return { checkin: { goalId: goal.id, date, checked: args.checked, version: goal.version, goal: publicGoal(goal), ...checkin }, message: args.checked ? '今天的打卡已记下。' : '已取消这一天的打卡。' };
       }
       case 'step.add': {
         const goal = this.findGoal(data, args.goalId);
@@ -540,20 +625,30 @@ export class PlanStore {
         return { focus: data.focus, message: '下一步已更新。' };
       }
       case 'settings.update': {
-        const days = retentionDays(args.retentionDays);
-        if (days === data.settings.completedRetentionDays) {
+        if (args.retentionDays === undefined && args.undoLimit === undefined) throw fail('settings.update 需要 retentionDays 或 undoLimit。');
+        const oldDays = data.settings.completedRetentionDays;
+        const oldLimit = data.settings.undoLimit ?? UNDO_LIMIT;
+        const days = args.retentionDays === undefined ? oldDays : retentionDays(args.retentionDays);
+        const limit = args.undoLimit === undefined ? oldLimit : undoLimitValue(args.undoLimit);
+        if (days === oldDays && limit === oldLimit) {
           return { settings: data.settings, cleanup: data.cleanup, removed: [], message: '保留期限没有变化。' };
         }
-        this.pushUndo(data, days === 0 ? '把已完成保留期限改为永不自动清理' : `把已完成保留期限改为 ${days} 天`, sessionId, now);
+        const parts = [];
+        if (days !== oldDays) parts.push(days === 0 ? '把已完成保留期限改为永不自动清理' : `把已完成保留期限改为 ${days} 天`);
+        if (limit !== oldLimit) parts.push(`把撤销步数改为 ${limit} 步`);
+        const summary = parts.join('，');
+        this.pushUndo(data, summary, sessionId, now);
         data.settings.completedRetentionDays = days;
-        this.log(data, action, days === 0 ? '把已完成保留期限改为永不自动清理' : `把已完成保留期限改为 ${days} 天`, sessionId, now);
+        data.settings.undoLimit = limit;
+        if (data.undoStack.length > limit) data.undoStack.splice(0, data.undoStack.length - limit);
+        this.log(data, action, summary, sessionId, now);
         const removed = this.removeExpired(data, days, Date.parse(now), now);
         if (removed.length) this.log(data, 'cleanup.auto', `按新的保留期限清理 ${removed.length} 个过期已完成条目`, sessionId, now);
         return {
           settings: data.settings,
           cleanup: data.cleanup,
           removed: removed.map(goal => ({ goalId: goal.id, title: goal.title })),
-          message: removed.length ? `保留期限已更新，并清理了 ${removed.length} 个过期已完成条目。` : '保留期限已更新。',
+          message: removed.length ? `${summary}，并清理了 ${removed.length} 个过期已完成条目。` : `${summary}。`,
         };
       }
       default:
@@ -589,6 +684,40 @@ export class PlanStore {
       assertValid(data);
       await this.save(data);
       return result;
+    } finally {
+      await release();
+    }
+  }
+
+  /**
+   * Clear generated caches without touching goals, steps, notes or check-in
+   * history. This is deliberately not an undoable action.
+   */
+  async clearCache({ undoStack = false, history = false } = {}) {
+    const release = await this.lock();
+    try {
+      const data = await this.load();
+      const removed = { undoStack: 0, history: 0 };
+      if (undoStack === true && data.undoStack.length) {
+        removed.undoStack = data.undoStack.length;
+        data.undoStack = [];
+      }
+      if (history === true && data.history.length) {
+        removed.history = data.history.length;
+        data.history = [];
+      }
+      if (removed.undoStack || removed.history) {
+        data.revision++;
+        data.updatedAt = new Date().toISOString();
+        assertValid(data);
+        await this.save(data);
+      }
+      return {
+        removed,
+        undoCount: data.undoStack.length,
+        historyCount: data.history.length,
+        revision: data.revision,
+      };
     } finally {
       await release();
     }
@@ -652,7 +781,7 @@ export class PlanStore {
       revision: data.revision,
       updatedAt: data.updatedAt,
       binding: data.binding,
-      goals: data.goals.map(publicGoal),
+      goals: data.goals.map(goal => publicGoal(goal)),
       focus: data.focus,
       derivedNext: deriveNext(data),
       stats: statsOf(data),

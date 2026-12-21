@@ -21,7 +21,7 @@ test('data and app paths live outside the DSH profile', () => {
   assert.equal(defaultDataRoot({}, home), 'C:\\Users\\tester\\AppData\\Roaming\\DSH PlanBoard\\data');
 });
 
-test('legacy data is copied once, never overwritten, and login autostart is enabled', async t => {
+test('legacy data is copied once, never overwritten, and the saved autostart preference is kept', async t => {
   const base = await fixture(t);
   const legacy = join(base, 'legacy');
   const root = join(base, 'new');
@@ -34,7 +34,7 @@ test('legacy data is copied once, never overwritten, and login autostart is enab
   assert.equal(await readFile(join(root, 'plan.json'), 'utf8'), '{"legacy":true}');
   const settings = JSON.parse(await readFile(join(root, 'settings.json'), 'utf8'));
   assert.equal(settings.autoWithDSH, true);
-  assert.equal(settings.autostart, true);
+  assert.equal(settings.autostart, false);
   assert.ok(existsSync(join(root, 'migration.json')));
 
   await writeFile(join(legacy, 'plan.json'), '{"legacy":false}', 'utf8');
@@ -42,7 +42,7 @@ test('legacy data is copied once, never overwritten, and login autostart is enab
   const second = migrateLegacyData(root, legacy);
   assert.equal(second.migrated, false);
   assert.equal(await readFile(join(root, 'plan.json'), 'utf8'), '{"legacy":true}');
-  assert.equal(JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')).autostart, true);
+  assert.equal(JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')).autostart, false);
   assert.deepEqual((await readdir(root)).filter(name => name.startsWith('plan.json.')), []);
 });
 
@@ -66,7 +66,7 @@ test('startup check writes a heartbeat, checks data, and queues one sync prompt 
   assert.equal(bridge.bridge.sessionId, 'primary-session');
   assert.equal(bridge.bridge.lastNotifyOk, true);
   assert.equal(bridge.bridge.lastCheckOk, true);
-  assert.match(bridge.bridge.lastCheckMessage, /已连接主对话/);
+  assert.equal(bridge.bridge.lastCheckMessage, '已连接主对话 · 前方道路拥堵，但您仍在最优路线上');
   const disk = JSON.parse(await readFile(join(dir, 'bridge.json'), 'utf8'));
   assert.equal(disk.sessionId, 'primary-session');
   const marker = JSON.parse(await readFile(join(dir, 'startup-check.json'), 'utf8'));
