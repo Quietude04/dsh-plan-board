@@ -2,6 +2,16 @@
 
 All notable changes to **dsh-plan-board** are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.6.1 - 2026-12-22
+
+### Changed
+
+- Corrected the English brand name to **Rising**. This release changes only the English name, metadata, documentation, and locale; there are no functional changes from v0.6.0.
+
+### Notes
+
+- This version has passed 40 unit tests, syntax checks, and the real-widget UI check locally. GitHub Actions repeats the checks on a Windows runner for tag `v0.6.1`.
+
 ## 0.6.0 - 2026-12-22
 
 ### Added
@@ -18,7 +28,7 @@ All notable changes to **dsh-plan-board** are documented here. The project follo
 
 ### Changed
 
-- Renamed the user-facing brand to **日行** (**Onward** in English) across the desktop widget, DSH page, window titles, plugin metadata, assistant guidance, desktop shortcut, and documentation. The English name is an English word chosen for its similar feeling of steady forward movement, not a transliteration. The package name, `PlanBoard.exe`, application data folders, and startup helper keep their original internal names so existing data and upgrades continue to work. On upgrade the desktop shortcut is recreated as `DSH 日行.lnk` and the previous shortcut is removed automatically.
+- Renamed the user-facing brand to **日行** across the desktop widget, DSH page, window titles, plugin metadata, assistant guidance, desktop shortcut, and documentation. The English-facing name was revised in 0.6.1. The package name, `PlanBoard.exe`, application data folders, and startup helper keep their original internal names so existing data and upgrades continue to work. On upgrade the desktop shortcut is recreated as `DSH 日行.lnk` and the previous shortcut is removed automatically.
 - The healthy startup status line now reads `已连接主对话 · 前方道路拥堵，但您仍在最优路线上` when the primary conversation is bound and the check finds nothing to report. Other statuses and fallback wording follow the same 日行 brand.
 - Undo stack limit now defaults to 5 entries (previously 20) and can be changed from 1 to 20 in Settings.
 - The Settings dialog now includes the top-edge docking switch, undo depth, startup-sync switch, and cache clearing, plus the existing retention, default-horizon, completion-prompt, version, and data-folder controls. The floating-ball switch lives in the top bar rather than Settings, and the duplicate ball-style selector has been removed. Appearance holds only the theme and accent colour; the top-bar theme button cycles directly through follow-system, light, and dark.
