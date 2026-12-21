@@ -26,6 +26,13 @@ contextBridge.exposeInMainWorld('planBoard', {
   cache: {
     clear: options => ipcRenderer.invoke('cache:clear', options),
   },
+  quotes: {
+    get: () => ipcRenderer.invoke('quotes:get'),
+    next: reason => ipcRenderer.invoke('quotes:next', reason),
+    pick: id => ipcRenderer.invoke('quotes:pick', id),
+    favorite: id => ipcRenderer.invoke('quotes:favorite', id),
+    setAutoUpdate: enabled => ipcRenderer.invoke('quotes:auto-update', enabled),
+  },
   window: {
     state: () => ipcRenderer.invoke('window:state'),
     pin: () => ipcRenderer.invoke('window:pin'),

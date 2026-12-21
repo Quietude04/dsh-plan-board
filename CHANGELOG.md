@@ -2,6 +2,21 @@
 
 All notable changes to **dsh-plan-board** are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.6.2 - 2026-12-22
+
+### Added
+
+- A plain-text **加油** button sits inline with the encouragement sentence on the summary row. It opens an encouragement panel with 30 Chinese and 10 English sentences. Pick any sentence, with a heart inside the panel to favourite it. Reconnecting DSH refreshes a non-favourited sentence by default; the panel can turn "change to a new sentence when DSH reconnects" off, and a favourited sentence always stays put. The selection, favourites, and switch live in `quotes.json`.
+
+### Changed
+
+- Both the inline **加油** button and the encouragement sentence open the new panel. The **加油** control is plain text without an icon; favourite hearts live only beside individual sentences inside the panel.
+- README, English README, screenshots, and tests were updated for the new interaction and the 0.6.2 version.
+
+### Tests
+
+- 45 Node unit tests, syntax checks, and the real-widget UI check pass locally. New coverage includes the encouragement model (selection, favourites, automatic refresh, and legacy-state repair), picker contents, favourite persistence, refresh-on-reconnect on/off behaviour, and the inline **加油** entry.
+
 ## 0.6.1 - 2026-12-22
 
 ### Changed

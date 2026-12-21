@@ -13,38 +13,17 @@
     { name: '石墨', value: '#4d5b63' },
   ];
 const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
-  const ENCOURAGEMENTS = [
-    '慢慢来，比较快。',
-    '先完成，再完美。',
-    '今天做的事，会成为明天的底气。',
-    '把大事拆小，把小事做好。',
-    '专注眼前这一步，路会自己长出来。',
-    '你不必一下子变厉害，只要每天都在往前走。',
-    '喝口水，伸个懒腰，再继续。',
-    '完成比完美更重要；能开始，就已经赢了一半。',
-    '别让明天的你，替今天的你收拾拖延的摊子。',
-    '进度条不会自己走，但你可以。',
-    '今天不想做的事，做完之后会很爽。',
-    '慢一点没关系，方向对了就好。',
-    '把「等一下」换成「现在就做五分钟」。',
-    '别跟别人比进度，跟昨天的自己握个手。',
-    '脑子累了就休息，人生不是百米冲刺，是散步顺便捡星星。',
-    '你现在点开这张卡片，本身就很了不起。',
-    '别慌，先把眼前这一小步踩稳。',
-    '每一个「已完成」，都曾经只是一句「我试试」。',
-    '先动手做五分钟，感觉往往会好很多。',
-    '别急着看到终点，先把今天这一段走稳。',
-    '做不完所有事也没关系，挑最要紧的一件先开始。',
-    '进展不必轰轰烈烈，它也可以只是今天又向前了一点。',
-    '累了就歇一会儿，回来时你还在这条路上。',
-    '把注意力放回呼吸和手边这件事，一切会慢慢清晰。',
-    '你已经走了不短的路，偶尔回头看看也算数。',
-    '不用等到状态满分，现在就可以先开始。',
-    '一件事做完，比十件事都想着做更让人轻松。',
-    '今天的一个小勾，也是给明天的一句加油。',
-    '允许自己慢，但别忘记给自己一点掌声。',
-    '忙乱的时候，先做下一步就好。',
-  ];
+  const TOOLBAR_SORTABLE = ['timer', 'appearance', 'settings', 'undo'];
+  const TOOLBAR_REORDER_ENABLED = false;
+  function normalizeToolbarOrder(value) {
+    if (!TOOLBAR_REORDER_ENABLED) return [...TOOLBAR_SORTABLE];
+    const order = [];
+    if (Array.isArray(value)) {
+      for (const key of value) if (TOOLBAR_SORTABLE.includes(key) && !order.includes(key)) order.push(key);
+    }
+    for (const key of TOOLBAR_SORTABLE) if (!order.includes(key)) order.push(key);
+    return order;
+  }
   const THEME_NEXT = { system: 'light', light: 'dark', dark: 'system' };
   const NOTE_LABELS = { advice: '建议', note: '备注', decision: '已确认' };
   const NOTE_KIND_OPTIONS = [['advice', '建议'], ['note', '备注'], ['decision', '已确认的决定']];
@@ -133,9 +112,11 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     syncOnStartup: true,
     version: '',
     timer: null,
+    quotes: null,
     connected: false,
-    encouragement: '',
-    encouragementIndex: -1,
+    hadPlanConnection: false,
+    toolbarOrder: [...TOOLBAR_SORTABLE],
+    quoteBusy: false,
     summaryToken: 0,
     summaryRestartTimer: null,
     summaryAnimation: null,
@@ -173,6 +154,8 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     ballMainBtn: document.getElementById('ballMainBtn'),
     ballPanelBtn: document.getElementById('ballPanelBtn'),
   };
+  let toolbarDrag = null;
+  let toolbarClickBlockedUntil = 0;
   const ICONS = {
     system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.3"/><path d="M12 3.7a8.3 8.3 0 0 1 0 16.6z" fill="currentColor" stroke="none"/></svg>',
     light: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.9"/><path d="M12 2.6v2.1M12 19.3v2.1M2.6 12h2.1M19.3 12h2.1M5.4 5.4l1.5 1.5M17.1 17.1l1.5 1.5M18.6 5.4l-1.5 1.5M6.9 17.1l-1.5 1.5"/></svg>',
@@ -182,6 +165,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9.5l5 5 5-5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
     edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 19.5l3.7-.8L19 7.9l-2.9-2.9L5.3 15.8l-.8 3.7z"/><path d="M14.8 6.3l2.9 2.9"/></svg>',
+    heart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.4S4.6 16 4.6 10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.4 3c0 5.8-7.4 10.2-7.4 10.2z"/></svg>',
   };
 
   function el(tag, className, text) {
@@ -325,13 +309,30 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   }
   function buildToolbar() {
     const bar = el('div', 'board-toolbar');
-    const add = button('tool-btn tool-primary', '＋ 新建目标'); add.dataset.action = 'new-goal'; add.title = '新建一个目标';
-    const timer = button('tool-btn', '计时'); timer.dataset.action = 'timer-open'; timer.title = state.timer?.active ? '查看当前计时和计时记录' : '开始倒计时、正计时或番茄钟，也可以关联一个目标';
-    const look = button('tool-btn', '外观'); look.dataset.action = 'appearance'; look.title = '主题与系统颜色';
-    const prefs = button('tool-btn', '设置'); prefs.dataset.action = 'settings'; prefs.title = '日行设置';
-    const undo = button('tool-btn', state.undoCount ? `撤销 (${state.undoCount})` : '撤销'); undo.dataset.action = 'undo'; undo.disabled = !state.undoCount; undo.title = state.undoCount ? '撤销最近一次修改' : '还没有可撤销的修改';
-    append(bar, add, timer, look, prefs, undo);
+    bar.dataset.toolbar = '';
+    const add = button('tool-btn tool-primary', '＋ 新建目标'); add.dataset.action = 'new-goal'; add.dataset.tool = 'new-goal'; add.dataset.fixed = 'true'; add.title = '新建一个目标';
+    append(bar, add);
+    for (const key of normalizeToolbarOrder(state.toolbarOrder)) append(bar, buildToolbarButton(key));
     return bar;
+  }
+  function buildToolbarButton(key) {
+    let node;
+    const dragHint = TOOLBAR_REORDER_ENABLED ? ' · 长按拖动排序' : '';
+    if (key === 'timer') {
+      node = button('tool-btn', '计时'); node.dataset.action = 'timer-open';
+      node.title = `${state.timer?.active ? '查看当前计时和计时记录' : '开始倒计时、正计时或番茄钟，也可以关联一个目标'}${dragHint}`;
+    } else if (key === 'appearance') {
+      node = button('tool-btn', '外观'); node.dataset.action = 'appearance'; node.title = `主题与系统颜色${dragHint}`;
+    } else if (key === 'settings') {
+      node = button('tool-btn', '设置'); node.dataset.action = 'settings'; node.title = `日行设置${dragHint}`;
+    } else {
+      node = button('tool-btn', state.undoCount ? `撤销 (${state.undoCount})` : '撤销'); node.dataset.action = 'undo';
+      node.classList.toggle('is-disabled', !state.undoCount);
+      node.setAttribute('aria-disabled', String(!state.undoCount));
+      node.title = `${state.undoCount ? '撤销最近一次修改' : '还没有可撤销的修改'}${dragHint}`;
+    }
+    node.dataset.tool = key;
+    return node;
   }
   function buildTimerBar() {
     const active = state.timer?.active;
@@ -361,23 +362,66 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     const counts = el('div', 'summary-counts');
     const a = el('span', 'summary-item'); append(a, '进行中 ', el('strong', '', active.length)); append(counts, a);
     if (paused > 0) { const p = el('span', 'summary-item'); append(p, '已暂停 ', el('strong', '', paused)); append(counts, p); }
+    const encouragement = el('div', 'summary-encouragement');
+    const cheer = button('summary-cheer', '加油');
+    cheer.type = 'button';
+    cheer.dataset.action = 'quotes-open';
+    cheer.title = '打开鼓励语，挑一句或收藏喜欢的句子';
+    cheer.setAttribute('aria-label', '打开鼓励语面板');
     const quote = button('summary-quote', '');
     quote.type = 'button';
-    quote.dataset.action = 'quote-next';
-    quote.title = '点击换一句鼓励语';
-    quote.setAttribute('aria-label', '换一句鼓励语');
-    const track = el('span', 'summary-quote-track', state.encouragement || ENCOURAGEMENTS[0]);
+    quote.dataset.action = 'quotes-open';
+    quote.title = '查看鼓励语，点亮爱心收藏';
+    quote.setAttribute('aria-label', '查看鼓励语');
+    const track = el('span', 'summary-quote-track', currentQuoteText());
     append(quote, track);
-    append(row, counts, quote);
+    append(encouragement, cheer, quote);
+    append(row, counts, encouragement);
     return row;
   }
-  function nextEncouragement() {
-    const next = state.encouragementIndex < 0
-      ? Math.floor(Math.random() * ENCOURAGEMENTS.length)
-      : (state.encouragementIndex + 1) % ENCOURAGEMENTS.length;
-    state.encouragementIndex = next;
-    state.encouragement = ENCOURAGEMENTS[next];
-    return state.encouragement;
+  function quoteList() {
+    return Array.isArray(state.quotes?.quotes) ? state.quotes.quotes : [];
+  }
+  function currentQuote() {
+    return quoteList().find(item => item.id === state.quotes?.currentId) || quoteList()[0] || null;
+  }
+  function currentQuoteText() {
+    return currentQuote()?.text || '慢慢来，比较快。';
+  }
+  function isFavoriteQuote(id) {
+    return Array.isArray(state.quotes?.favoriteIds) && state.quotes.favoriteIds.includes(id);
+  }
+  function applyQuoteSnapshot(snapshot) {
+    if (!snapshot || !Array.isArray(snapshot.quotes)) return;
+    state.quotes = {
+      version: 1,
+      autoUpdate: snapshot.autoUpdate !== false,
+      currentId: snapshot.currentId,
+      favoriteIds: [...new Set(Array.isArray(snapshot.favoriteIds) ? snapshot.favoriteIds : [])],
+      quotes: snapshot.quotes.map(item => ({ id: item.id, lang: item.lang === 'en' ? 'en' : 'zh', text: String(item.text || '') })),
+    };
+  }
+  function updateSummaryQuoteInPlace() {
+    const track = nodes.content.querySelector('.summary-quote-track');
+    if (!track) return;
+    track.textContent = currentQuoteText();
+    startSummaryTicker();
+  }
+  async function advanceQuote(reason = 'manual', options = {}) {
+    if (!bridge.quotes || state.quoteBusy) return false;
+    state.quoteBusy = true;
+    try {
+      const result = await bridge.quotes.next(reason);
+      if (!result?.ok) throw new Error(result?.error || '切换鼓励语失败。');
+      applyQuoteSnapshot(result.snapshot);
+      updateSummaryQuoteInPlace();
+      return Boolean(result.changed);
+    } catch (error) {
+      if (!options.quiet) showToast(error && error.message ? error.message : '切换鼓励语失败。', true);
+      return false;
+    } finally {
+      state.quoteBusy = false;
+    }
   }
   function startSummaryTicker() {
     if (state.summaryRestartTimer) { clearTimeout(state.summaryRestartTimer); state.summaryRestartTimer = null; }
@@ -565,6 +609,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   }
 
   function renderContent() {
+    if (toolbarDrag) cancelToolbarDrag(false);
     nodes.content.replaceChildren();
     if (state.error) append(nodes.content, buildWarning(state.error));
     const plan = state.plan;
@@ -720,18 +765,24 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     if (payload.onlyBridge) {
       state.bridge = payload.bridge || null;
       state.connected = Boolean(state.bridge && state.bridge.connected);
-      if (state.connected && !wasConnected) { nextEncouragement(); showToast('已连接上 DSH，规划已自动同步'); renderContent(); }
+      if (state.connected && !wasConnected) {
+        showToast('已连接上 DSH，规划已自动同步');
+        renderContent();
+        if (state.hadPlanConnection && state.quotes?.autoUpdate !== false && !isFavoriteQuote(state.quotes?.currentId)) advanceQuote('reconnect', { quiet: true });
+      }
       renderChrome();
       refreshConnectionBar();
       return;
     }
+    const wasConnectedToPlan = state.hadPlanConnection;
     if (payload.error) state.error = payload.error;
     else { state.error = null; state.plan = payload.data || null; state.missing = Boolean(payload.missing); state.bridge = payload.bridge || null; state.undoCount = Number.isFinite(payload.undoCount) ? payload.undoCount : 0; }
     state.connected = Boolean(state.bridge && state.bridge.connected);
     const justConnected = state.connected && !wasConnected;
-    if (!state.encouragement || justConnected) {
-      nextEncouragement();
-      if (justConnected) showToast('已连接上 DSH，规划已自动同步');
+    state.hadPlanConnection = true;
+    if (justConnected) {
+      showToast('已连接上 DSH，规划已自动同步');
+      if (wasConnectedToPlan && state.quotes?.autoUpdate !== false && !isFavoriteQuote(state.quotes?.currentId)) advanceQuote('reconnect', { quiet: true });
     }
     state.loaded = true;
     renderChrome(); renderContent();
@@ -749,6 +800,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     } finally { state.busy = false; }
   }
   async function runUndo() {
+    if (!state.undoCount) { showToast('还没有可以撤销的修改'); return; }
     if (state.busy) return;
     state.busy = true;
     try {
@@ -1007,6 +1059,60 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     return body;
   }
 
+  function buildQuotesModal() {
+    const body = el('div', 'modal-body quotes-modal');
+    const list = quoteList();
+    if (!list.length) {
+      append(body, buildWarning('还没有加载到鼓励语，请稍等片刻再打开。'));
+      return body;
+    }
+    const current = currentQuote();
+    const currentFavorite = Boolean(current && isFavoriteQuote(current.id));
+    const currentCard = el('div', 'quotes-current');
+    append(currentCard, el('div', 'field-label', '当前显示的句子'));
+    const currentLine = el('div', 'quotes-current-line');
+    append(currentLine, el('span', 'quotes-current-text', current ? current.text : ''));
+    const fav = button(`quote-current-fav${currentFavorite ? ' is-favorite' : ''}`, '');
+    fav.dataset.action = 'quote-favorite'; fav.dataset.id = current ? current.id : '';
+    fav.setAttribute('aria-pressed', String(currentFavorite));
+    fav.title = currentFavorite ? '取消收藏' : '收藏这句';
+    const bigHeart = icon('heart'); bigHeart.classList.add('quote-heart');
+    append(fav, bigHeart, el('span', '', currentFavorite ? '已收藏' : '收藏这句'));
+    append(currentLine, fav);
+    append(currentCard, currentLine);
+    append(currentCard, el('p', 'field-hint', `共 ${list.length} 句 · 中文 ${list.filter(item => item.lang === 'zh').length} 句，英文 ${list.filter(item => item.lang === 'en').length} 句。`));
+    append(body, currentCard);
+
+    const autoWrap = el('div', 'quotes-auto-wrap');
+    const autoLabel = el('label', 'check-field');
+    const autoInput = el('input'); autoInput.type = 'checkbox'; autoInput.id = 'quotesAutoUpdate'; autoInput.name = 'autoUpdate'; autoInput.checked = state.quotes.autoUpdate !== false;
+    append(autoLabel, autoInput, el('span', '', '连接 DSH 时自动换一句新的鼓励语'));
+    append(autoWrap, autoLabel, el('p', 'field-hint', '关闭后，连接时只更新连接状态，不自动换句；手动点击仍可切换。'));
+    append(body, autoWrap);
+
+    for (const [lang, title] of [['zh', '中文句子'], ['en', 'English sentences']]) {
+      const items = list.filter(item => (item.lang === 'en' ? 'en' : 'zh') === lang);
+      if (!items.length) continue;
+      append(body, el('div', 'quotes-group-title', `${title} · ${items.length}`));
+      const group = el('div', 'quotes-list');
+      for (const item of items) {
+        const favorite = isFavoriteQuote(item.id);
+        const row = el('div', `quote-item${item.id === state.quotes.currentId ? ' is-current' : ''}${favorite ? ' is-favorite' : ''}`);
+        const text = button('quote-text', item.text); text.dataset.action = 'quote-pick'; text.dataset.id = item.id; text.title = '点击设为当前鼓励语';
+        if (lang === 'en') text.lang = 'en';
+        const heart = button('quote-fav', '');
+        heart.dataset.action = 'quote-favorite'; heart.dataset.id = item.id;
+        heart.title = favorite ? '取消收藏' : '收藏这句'; heart.setAttribute('aria-label', favorite ? '取消收藏这句鼓励语' : '收藏这句鼓励语'); heart.setAttribute('aria-pressed', String(favorite));
+        const heartIcon = icon('heart'); heartIcon.classList.add('quote-heart');
+        append(heart, heartIcon);
+        append(row, text, heart);
+        append(group, row);
+      }
+      append(body, group);
+    }
+    return body;
+  }
+
   function renderModal() {
     nodes.modalRoot.replaceChildren();
     const modal = state.modal;
@@ -1017,6 +1123,11 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     backdrop.append(sheet); nodes.modalRoot.append(backdrop);
     const plan = state.plan;
     const goals = plan && Array.isArray(plan.goals) ? plan.goals : [];
+    if (modal.type === 'quotes') {
+      append(sheet, modalHeader('鼓励语', '点亮爱心收藏喜欢的句子；点击任意一句可以马上切换。'));
+      append(sheet, buildQuotesModal());
+      return;
+    }
     if (modal.type === 'appearance') {
       append(sheet, modalHeader('外观', '主题和系统强调色只保存在这台电脑，立即生效。'));
       const body = el('div', 'modal-body');
@@ -1332,6 +1443,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     state.defaultHorizon = payload.defaultHorizon === 'long' ? 'long' : 'short';
     state.promptOnAllSteps = payload.promptOnAllSteps !== false;
     state.syncOnStartup = payload.syncOnStartup !== false;
+    if (Array.isArray(payload.toolbarOrder)) state.toolbarOrder = normalizeToolbarOrder(payload.toolbarOrder);
     if (payload.version) state.version = String(payload.version);
   }
   async function applyPreferences(patch) {
@@ -1350,6 +1462,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   }
 
   nodes.content.addEventListener('click', async (event) => {
+    if (Date.now() < toolbarClickBlockedUntil && event.target.closest('.board-toolbar')) { event.preventDefault(); event.stopPropagation(); return; }
     const btn = event.target.closest('button[data-action]'); if (!btn) return;
     const action = btn.dataset.action;
     if (action === 'section-toggle') { const key = btn.dataset.section; state.ui.collapsed[key] = !state.ui.collapsed[key]; persistUi(); renderContent(); return; }
@@ -1357,11 +1470,13 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     if (action === 'section-less') { state.ui.limits[btn.dataset.section] = 3; persistUi(); renderContent(); return; }
     if (action === 'steps-toggle') { const id = btn.dataset.goal; state.ui.steps[id] = !state.ui.steps[id]; persistUi(); renderContent(); return; }
     if (action === 'quote-next') {
-      nextEncouragement();
-      const quote = nodes.content.querySelector('.summary-quote');
-      const track = quote?.querySelector('.summary-quote-track');
-      if (track) track.textContent = state.encouragement;
-      startSummaryTicker();
+      await advanceQuote('manual');
+      return;
+    }
+    if (action === 'quotes-open') {
+      if (!quoteList().length) { showToast('鼓励语还没有加载好，请稍后再试。', true); return; }
+      state.modal = { type: 'quotes' };
+      renderModal();
       return;
     }
     if (action === 'new-goal') { state.modal = { type: 'goal', goalId: null }; renderModal(); return; }
@@ -1430,6 +1545,20 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     if (targetAction === 'modal-close' || targetAction === 'modal-backdrop') { state.modal = null; renderModal(); return; }
     if (targetAction === 'appearance-theme') { await applyAppearance({ theme: btn.dataset.value }); return; }
     if (targetAction === 'appearance-accent') { await applyAppearance({ accent: btn.dataset.value }); return; }
+    if (targetAction === 'quote-pick' || targetAction === 'quote-favorite') {
+      const id = String(btn.dataset.id || '');
+      if (!id || !bridge.quotes) return;
+      try {
+        const result = targetAction === 'quote-pick' ? await bridge.quotes.pick(id) : await bridge.quotes.favorite(id);
+        if (!result?.ok) throw new Error(result?.error || '鼓励语保存失败，请重试。');
+        applyQuoteSnapshot(result.snapshot);
+        updateSummaryQuoteInPlace();
+        if (state.modal?.type === 'quotes') renderModal();
+        if (targetAction === 'quote-pick') showToast('已换成这一句');
+        else showToast(isFavoriteQuote(id) ? '已收藏，连接时不会自动换掉这句' : '已取消收藏');
+      } catch (error) { showToast(error?.message || '鼓励语保存失败，请重试。', true); }
+      return;
+    }
     if (targetAction === 'open-cache') { openCacheModal(); return; }
     if (targetAction === 'timer-history-clear') {
       try {
@@ -1565,6 +1694,22 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   });
   nodes.modalRoot.addEventListener('change', async (event) => {
     if (event.target.id === 'customAccent') await applyAppearance({ accent: event.target.value });
+    if (event.target.id === 'quotesAutoUpdate') {
+      const enabled = event.target.checked;
+      if (!bridge.quotes) return;
+      try {
+        const result = await bridge.quotes.setAutoUpdate(enabled);
+        if (!result?.ok) throw new Error(result?.error || '鼓励语设置保存失败，请重试。');
+        applyQuoteSnapshot(result.snapshot);
+        updateSummaryQuoteInPlace();
+        if (state.modal?.type === 'quotes') renderModal();
+        showToast(enabled ? '已开启：连接 DSH 时会自动换一句鼓励语' : '已关闭：连接 DSH 时不会自动换句');
+      } catch (error) {
+        showToast(error?.message || '鼓励语设置保存失败，请重试。', true);
+        if (state.modal?.type === 'quotes') renderModal();
+      }
+      return;
+    }
     if (event.target.dataset?.cacheChoice) {
       if (state.modal?.type !== 'cache') return;
       state.modal.cacheChoices = state.modal.cacheChoices || {};
@@ -1760,6 +1905,227 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
   nodes.minBtn.addEventListener('click', () => { bridge.window.minimize(); });
   nodes.closeBtn.addEventListener('click', () => { bridge.window.close(); });
 
+  const TOOLBAR_HOLD_MS = 360;
+  const TOOLBAR_MOVE_CANCEL = 6;
+  const TOOLBAR_CLICK_LOCK_MS = 420;
+
+  function resetToolbarButtonStyle(button) {
+    button.classList.remove('is-dragging');
+    button.removeAttribute('aria-grabbed');
+    for (const prop of ['position', 'left', 'top', 'width', 'height', 'margin', 'zIndex', 'pointerEvents', 'willChange', 'transform']) button.style[prop] = '';
+  }
+
+  function cleanupToolbarDrag(drag) {
+    clearTimeout(drag.holdTimer);
+    drag.holdTimer = null;
+    window.removeEventListener('pointermove', onToolbarPointerMove, true);
+    window.removeEventListener('pointerup', onToolbarPointerUp, true);
+    window.removeEventListener('pointercancel', onToolbarPointerCancel, true);
+    window.removeEventListener('blur', onToolbarWindowBlur);
+    try { if (drag.button.hasPointerCapture && drag.button.hasPointerCapture(drag.pointerId)) drag.button.releasePointerCapture(drag.pointerId); } catch { /* capture is best-effort */ }
+    if (drag.animations) drag.animations.forEach(animation => { try { animation.cancel(); } catch { /* already finished */ } });
+    drag.animations = [];
+  }
+
+  function cancelToolbarDrag(restore = true) {
+    const drag = toolbarDrag;
+    if (!drag) return;
+    toolbarDrag = null;
+    cleanupToolbarDrag(drag);
+    resetToolbarButtonStyle(drag.button);
+    if (restore) {
+      if (drag.placeholder?.isConnected) drag.placeholder.replaceWith(drag.button);
+      else if (drag.active && drag.bar?.isConnected) drag.bar.append(drag.button);
+    } else if (drag.button.isConnected) {
+      drag.button.remove();
+    }
+    if (drag.placeholder?.isConnected) drag.placeholder.remove();
+    drag.bar?.classList.remove('is-reordering');
+  }
+
+  function activateToolbarDrag(drag) {
+    if (toolbarDrag !== drag) return;
+    drag.holdTimer = null;
+    if (!drag.button.isConnected || !drag.bar.isConnected) { cancelToolbarDrag(true); return; }
+    const rect = drag.button.getBoundingClientRect();
+    drag.originLeft = rect.left;
+    drag.originTop = rect.top;
+    drag.originWidth = rect.width;
+    drag.originHeight = rect.height;
+    drag.active = true;
+    drag.placeholder = el('div', 'tool-drag-placeholder');
+    drag.placeholder.style.width = `${rect.width}px`;
+    drag.placeholder.style.height = `${rect.height}px`;
+    drag.bar.insertBefore(drag.placeholder, drag.button);
+    drag.bar.classList.add('is-reordering');
+    drag.button.classList.add('is-dragging');
+    drag.button.setAttribute('aria-grabbed', 'true');
+    Object.assign(drag.button.style, {
+      position: 'fixed', left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`,
+      margin: '0', zIndex: '90', pointerEvents: 'none', willChange: 'left, top, transform',
+    });
+    document.body.append(drag.button);
+    drag.ghostX = rect.left;
+    drag.ghostY = rect.top;
+  }
+
+  function moveToolbarPlaceholder(drag, x, y) {
+    const placeholder = drag.placeholder;
+    if (!placeholder?.isConnected) return;
+    const draggables = [...drag.bar.children].filter(child => child.classList?.contains('tool-btn') && child !== drag.button);
+    if (draggables.length < 2) return;
+    let nearest = null;
+    let bestDistance = Infinity;
+    for (const item of draggables) {
+      const rect = item.getBoundingClientRect();
+      const dx = x - (rect.left + rect.width / 2);
+      const dy = y - (rect.top + rect.height / 2);
+      const distance = dx * dx + dy * dy;
+      if (distance < bestDistance) { bestDistance = distance; nearest = item; }
+    }
+    if (!nearest) return;
+    let before;
+    if (nearest.dataset.tool === 'new-goal') before = nearest.nextElementSibling;
+    else {
+      const rect = nearest.getBoundingClientRect();
+      const sameRow = y >= rect.top - rect.height * 0.35 && y <= rect.bottom + rect.height * 0.35;
+      const placeAfter = sameRow ? x > rect.left + rect.width / 2 : y > rect.top + rect.height / 2;
+      before = placeAfter ? nearest.nextElementSibling : nearest;
+    }
+    if (before === placeholder) return;
+    if (before === null && placeholder.nextElementSibling === null) return;
+    if (before?.dataset?.tool === 'new-goal') before = before.nextElementSibling;
+    if (before === placeholder) return;
+    const moving = [...drag.bar.children].filter(child => child !== placeholder && child.classList?.contains('tool-btn') && child !== drag.button);
+    const oldRects = new Map(moving.map(child => [child, child.getBoundingClientRect()]));
+    const oldPlaceholder = placeholder.getBoundingClientRect();
+    if (drag.animations) drag.animations.forEach(animation => { try { animation.cancel(); } catch { /* already finished */ } });
+    drag.bar.insertBefore(placeholder, before);
+    drag.animations = [];
+    for (const child of moving) {
+      const previous = oldRects.get(child);
+      const next = child.getBoundingClientRect();
+      const dx = previous.left - next.left;
+      const dy = previous.top - next.top;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        drag.animations.push(child.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }], { duration: 170, easing: 'cubic-bezier(.2, .75, .25, 1)' }));
+      }
+    }
+    const nextPlaceholder = placeholder.getBoundingClientRect();
+    const pdx = oldPlaceholder.left - nextPlaceholder.left;
+    const pdy = oldPlaceholder.top - nextPlaceholder.top;
+    if (Math.abs(pdx) > 0.5 || Math.abs(pdy) > 0.5) {
+      drag.animations.push(placeholder.animate([{ transform: `translate(${pdx}px, ${pdy}px)` }, { transform: 'translate(0, 0)' }], { duration: 170, easing: 'cubic-bezier(.2, .75, .25, 1)' }));
+    }
+  }
+
+  function onToolbarPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const button = event.target.closest?.('.board-toolbar .tool-btn[data-tool]');
+    if (!button || button.dataset.tool === 'new-goal' || button.disabled) return;
+    const bar = button.closest('.board-toolbar');
+    if (!bar) return;
+    if (toolbarDrag) cancelToolbarDrag(true);
+    const drag = { pointerId: event.pointerId, pointerType: event.pointerType, button, bar, startX: event.clientX, startY: event.clientY, active: false, placeholder: null, holdTimer: null, animations: [] };
+    toolbarDrag = drag;
+    drag.holdTimer = setTimeout(() => activateToolbarDrag(drag), TOOLBAR_HOLD_MS);
+    window.addEventListener('pointermove', onToolbarPointerMove, true);
+    window.addEventListener('pointerup', onToolbarPointerUp, true);
+    window.addEventListener('pointercancel', onToolbarPointerCancel, true);
+    window.addEventListener('blur', onToolbarWindowBlur);
+    try { button.setPointerCapture(event.pointerId); } catch { /* capture is best-effort */ }
+  }
+
+  function onToolbarPointerMove(event) {
+    const drag = toolbarDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!drag.active) {
+      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > TOOLBAR_MOVE_CANCEL) cancelToolbarDrag(true);
+      return;
+    }
+    event.preventDefault();
+    positionToolbarGhost(drag, event.clientX, event.clientY);
+    moveToolbarPlaceholder(drag, event.clientX, event.clientY);
+  }
+
+  function positionToolbarGhost(drag, pointerX, pointerY) {
+    const left = Math.max(6, Math.min(window.innerWidth - drag.originWidth - 6, drag.originLeft + (pointerX - drag.startX)));
+    const top = Math.max(6, Math.min(window.innerHeight - drag.originHeight - 6, drag.originTop + (pointerY - drag.startY)));
+    drag.ghostX = left;
+    drag.ghostY = top;
+    drag.button.style.left = `${left}px`;
+    drag.button.style.top = `${top}px`;
+    drag.button.style.transform = `rotate(${Math.max(-2.2, Math.min(2.2, (left - drag.originLeft) / 40))}deg) scale(1.055)`;
+  }
+
+  function onToolbarPointerUp(event) {
+    const drag = toolbarDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!drag.active) { cancelToolbarDrag(true); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    toolbarClickBlockedUntil = Date.now() + TOOLBAR_CLICK_LOCK_MS;
+    // The release position is authoritative: move the lifted button there and
+    // recompute the preview slot one last time, even if no move event arrived.
+    positionToolbarGhost(drag, event.clientX, event.clientY);
+    moveToolbarPlaceholder(drag, event.clientX, event.clientY);
+    const oldOrder = normalizeToolbarOrder(state.toolbarOrder);
+    const newOrder = [];
+    if (drag.placeholder?.isConnected) {
+      for (const child of [...drag.bar.children]) {
+        if (child === drag.placeholder) newOrder.push(drag.button.dataset.tool);
+        else if (child.dataset?.tool && child.dataset.tool !== 'new-goal') newOrder.push(child.dataset.tool);
+      }
+    }
+    const { button, bar, placeholder } = drag;
+    toolbarDrag = null;
+    cleanupToolbarDrag(drag);
+    resetToolbarButtonStyle(button);
+    if (placeholder?.isConnected) placeholder.replaceWith(button);
+    else if (bar?.isConnected) bar.append(button);
+    if (placeholder?.isConnected) placeholder.remove();
+    bar?.classList.remove('is-reordering');
+    const normalized = normalizeToolbarOrder(newOrder);
+    if (!normalized.some((key, index) => key !== oldOrder[index])) return;
+    state.toolbarOrder = normalized;
+    renderContent();
+    (async () => {
+      try {
+        const result = await bridge.window.preferences({ toolbarOrder: normalized });
+        syncWindowPreferences(result);
+        renderChrome();
+        renderContent();
+        showToast('工具栏顺序已保存');
+      } catch (error) {
+        state.toolbarOrder = oldOrder;
+        renderChrome();
+        renderContent();
+        showToast(error?.message || '工具栏顺序保存失败，请重试', true);
+      }
+    })();
+  }
+
+  function onToolbarPointerCancel(event) {
+    const drag = toolbarDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    cancelToolbarDrag(true);
+    toolbarClickBlockedUntil = Date.now() + 280;
+  }
+
+  function onToolbarWindowBlur() {
+    if (toolbarDrag) cancelToolbarDrag(true);
+  }
+
+  if (TOOLBAR_REORDER_ENABLED) nodes.content.addEventListener('pointerdown', onToolbarPointerDown);
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && toolbarDrag) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelToolbarDrag(true);
+      toolbarClickBlockedUntil = Date.now() + 280;
+    }
+  }, true);
+
   if (!bridge) { state.error = '挂件桥接不可用，请重新打开日行。'; renderChrome(); renderContent(); return; }
   bridge.onPlan(applyPlan);
   bridge.window.onChanged(payload => { if (!payload) return; syncWindowPreferences(payload); applyWindowState(payload); applyAccentPalette(); renderChrome(); });
@@ -1820,7 +2186,10 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     } catch (error) { showToast(error?.message || '无法展开悬浮球', true); }
   });
   setInterval(refreshClockTexts, 1000);
-  Promise.all([bridge.readPlan(), bridge.window.state(), bridge.timer.get()]).then(([payload, win, timerSnapshot]) => {
-    syncWindowPreferences(win); state.timer = timerSnapshot || null; applyWindowState(win); applyAccentPalette(); applyPlan(payload); applyTimer(timerSnapshot);
+  Promise.all([bridge.readPlan(), bridge.window.state(), bridge.timer.get(), bridge.quotes ? bridge.quotes.get() : Promise.resolve(null)]).then(([payload, win, timerSnapshot, quoteResult]) => {
+    syncWindowPreferences(win); state.timer = timerSnapshot || null;
+    if (quoteResult && Array.isArray(quoteResult.quotes)) applyQuoteSnapshot(quoteResult);
+    else if (quoteResult?.ok) applyQuoteSnapshot(quoteResult.snapshot);
+    applyWindowState(win); applyAccentPalette(); applyPlan(payload); applyTimer(timerSnapshot);
   }).catch(error => { state.error = `读取规划数据失败：${error && error.message ? error.message : '未知错误'}`; renderChrome(); renderContent(); });
 })();

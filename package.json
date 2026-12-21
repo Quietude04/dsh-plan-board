@@ -1,6 +1,6 @@
 {
   "name": "dsh-plan-board",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "type": "module",
   "description": "DSH 日行：从主规划对话整理目标、步骤与下一步，并显示在可独立运行的桌面置顶挂件中。",
   "author": "Quietude04",
@@ -52,7 +52,7 @@
   },
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "check": "node --check src/index.js && node --check src/paths.js && node --check src/store.js && node --check src/view.js && node --check src/widget-manager.js && node --check widget/main.cjs && node --check widget/preload.cjs && node --check widget/timer-model.cjs && node --check widget/dock-policy.cjs && node --check widget/renderer.js && node --check client.js"
+    "check": "node --check src/index.js && node --check src/paths.js && node --check src/store.js && node --check src/view.js && node --check src/widget-manager.js && node --check widget/main.cjs && node --check widget/preload.cjs && node --check widget/timer-model.cjs && node --check widget/dock-policy.cjs && node --check widget/quote-model.cjs && node --check widget/renderer.js && node --check client.js"
   },
   "license": "MIT",
   "keywords": [

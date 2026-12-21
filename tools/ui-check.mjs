@@ -18,6 +18,7 @@ const planFile = join(root, 'plan.json');
 const stateFile = join(root, 'widget-state.json');
 const bridgeFile = join(root, 'bridge.json');
 const timerFile = join(root, 'timer.json');
+const quotesFile = join(root, 'quotes.json');
 const logFile = join(root, 'widget.log');
 const port = 9333;
 
@@ -80,6 +81,7 @@ mkdirSync(captureDir, { recursive: true });
 // The timer file is independent of plan.json. A new run must not inherit an
 // interrupted stopwatch from a previous (possibly failed) UI check.
 if (existsSync(timerFile)) unlinkSync(timerFile);
+if (existsSync(quotesFile)) unlinkSync(quotesFile);
 
 // Add three completed goals to the three existing fixture goals, so the
 // "show all completed" behaviour has more rows than the default limit of three.
@@ -189,6 +191,7 @@ async function main() {
   const currentPlan = () => readJson(planFile);
   const currentState = () => readJson(stateFile);
   const currentTimer = () => existsSync(timerFile) ? readJson(timerFile) : { active: null, history: [], nextId: 1 };
+  const currentQuotes = () => existsSync(quotesFile) ? readJson(quotesFile) : { autoUpdate: true, currentId: null, favoriteIds: [] };
   const waitNode = async (predicate, label, timeout = 9000) => {
     const started = Date.now();
     while (Date.now() - started < timeout) {
@@ -224,16 +227,36 @@ async function main() {
   assert(summaryLook.text.length > 0 && !summaryLook.rowText.includes('已完成步骤'), 'the summary row replaces completed-step counts with an encouraging line');
   assert(summaryLook.overflow === 'hidden' && summaryLook.nowrap === 'nowrap', 'the encouraging line lives in a horizontal single-line scroller');
   assert(summaryLook.align === 'right' && summaryLook.cursor === 'pointer' && summaryLook.tag === 'BUTTON', 'the encouraging line is right-aligned and clickable');
-  const quotesSeen = new Set([summaryLook.text]);
-  let previousQuote = summaryLook.text;
-  for (let index = 0; index < 30; index += 1) {
-    await click('.summary-quote');
-    const quoteText = await evaluate(`document.querySelector('.summary-quote-track')?.textContent || ''`);
-    assert(quoteText.length > 0 && quoteText !== previousQuote, 'clicking the encouragement switches to a different sentence');
-    quotesSeen.add(quoteText);
-    previousQuote = quoteText;
-  }
-  assert(quotesSeen.size >= 28, 'the encouragement pool has been expanded with many more sentences');
+  await click('.summary-cheer');
+  await waitFor(`!!document.querySelector('.quotes-modal')`, 'encouragement picker opens from the summary');
+  const library = await evaluate(`(() => ({
+    total: document.querySelectorAll('.quote-item').length,
+    zh: document.querySelectorAll('.quote-item .quote-text:not([lang="en"])').length,
+    en: document.querySelectorAll('.quote-item .quote-text[lang="en"]').length,
+    current: document.querySelector('.quotes-current-text')?.textContent || '',
+    active: document.querySelector('.quote-item.is-current .quote-text')?.textContent || '',
+  }))()`);
+  assert(library.total === 40 && library.zh === 30 && library.en === 10, 'the picker lists all 30 Chinese and 10 English sentences');
+  assert(library.current === summaryLook.text && library.active === summaryLook.text, 'the picker marks the sentence shown on the summary row');
+  await wait(350);
+  await screenshot('ui-02-quotes.png');
+  const picked = await evaluate(`(() => {
+    const current = document.querySelector('.quote-item.is-current .quote-text');
+    const candidates = [...document.querySelectorAll('.quote-text[lang="en"]')];
+    const pick = candidates.find(node => node !== current) || candidates[0];
+    const result = { id: pick.dataset.id, text: pick.textContent };
+    pick.click();
+    return result;
+  })()`);
+  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(picked.text)}`, 'picked English sentence becomes current');
+  assert(currentQuotes().currentId === picked.id, 'the picked sentence is persisted');
+  assert(await evaluate(`document.querySelector('.quotes-current .quote-current-fav')?.classList.contains('is-favorite') === false`), 'the current sentence starts unfavorited');
+  await click('.quotes-current .quote-current-fav');
+  await waitNode(() => currentQuotes().favoriteIds.includes(picked.id), 'encouragement favorite persisted');
+  await waitFor(`!!document.querySelector('.quote-item.is-current.is-favorite')`, 'favorited sentence is marked with the heart');
+  assert(await evaluate(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)}`), 'favoriting does not replace the sentence');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.quotes-modal')`, 'encouragement picker closed');
 
   // 0. The DSH host can connect or disconnect while the widget is already open.
   const now = new Date().toISOString();
@@ -244,10 +267,37 @@ async function main() {
   }, null, 2) + '\n', 'utf8');
   await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接') && document.getElementById('connectionBar')?.textContent.includes('前方道路拥堵，但您仍在最优路线上')`, 'live connection reflected');
   assert(true, 'DSH connection appears without restarting the widget and uses the new encouraging status line');
-  await screenshot('ui-01-connected.png');
+  assert(await evaluate(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)}`), 'a favorited sentence stays put when DSH reconnects');
   unlinkSync(bridgeFile);
   await waitFor(`document.getElementById('syncText')?.textContent.includes('独立运行') && !document.getElementById('connectionBar')`, 'live disconnect reflected');
   assert(true, 'DSH disconnect is reflected without restarting the widget');
+  await click('.summary-quote');
+  await waitFor(`!!document.querySelector('.quotes-modal')`, 'encouragement picker reopened');
+  await click('.quotes-current .quote-current-fav');
+  await waitNode(() => !currentQuotes().favoriteIds.includes(picked.id), 'encouragement favorite removed');
+  await evaluate(`(() => { const input = document.getElementById('quotesAutoUpdate'); input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await waitNode(() => currentQuotes().autoUpdate === false, 'auto-update setting saved off');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.quotes-modal')`, 'encouragement picker closed before reconnect with auto-update off');
+  writeFileSync(bridgeFile, JSON.stringify({ version: 1, pid: 424242, startedAt: now, heartbeatAt: now, sessionId: 'smoke-plan-chat', lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话', lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '已通知主规划对话执行启动同步检查。' }, null, 2) + '\n', 'utf8');
+  await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接')`, 'live reconnection reflected');
+  assert(await evaluate(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)}`), 'turning auto-update off keeps the sentence on reconnect');
+  unlinkSync(bridgeFile);
+  await waitFor(`document.getElementById('syncText')?.textContent.includes('独立运行')`, 'live disconnect reflected after auto-update-off');
+  await click('.summary-quote');
+  await waitFor(`!!document.querySelector('.quotes-modal')`, 'encouragement picker reopened for auto-update on');
+  await evaluate(`(() => { const input = document.getElementById('quotesAutoUpdate'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await waitNode(() => currentQuotes().autoUpdate === true, 'auto-update setting saved on');
+  await click('.modal-sheet [data-action="modal-close"]');
+  await waitFor(`!document.querySelector('.quotes-modal')`, 'encouragement picker closed before reconnect with auto-update on');
+  writeFileSync(bridgeFile, JSON.stringify({ version: 1, pid: 424242, startedAt: now, heartbeatAt: now, sessionId: 'smoke-plan-chat', lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话', lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '已通知主规划对话执行启动同步检查。' }, null, 2) + '\n', 'utf8');
+  await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接')`, 'live reconnection reflected with auto-update on');
+  const reconnectedQuote = await evaluate(`document.querySelector('.summary-quote-track')?.textContent || ''`);
+  assert(reconnectedQuote.length > 0 && reconnectedQuote !== picked.text && currentQuotes().currentId !== picked.id, 'a non-favorite sentence refreshes when DSH reconnects with auto-update on');
+  await wait(300);
+  await screenshot('ui-01-connected.png');
+  unlinkSync(bridgeFile);
+  await waitFor(`document.getElementById('syncText')?.textContent.includes('独立运行') && !document.getElementById('connectionBar')`, 'live disconnect reflected after reconnect cycle');
 
   // 1. Create a goal through the widget itself.
   await click('[data-action="new-goal"]');
@@ -811,9 +861,16 @@ async function main() {
   await waitFor(`!document.querySelector('.modal-sheet')`, 'cache dialog closed after clearing');
   assert(goalV6() && JSON.stringify(goalV6().checkin) === checkinsBeforeCleanup, 'clearing caches keeps goal check-in history intact');
   assert(currentPlan().goals.some(item => item.id === goal.id), 'clearing caches keeps other goals and their notes intact');
-  await waitFor(`document.querySelector('.board-toolbar [data-action="undo"]')?.disabled === true`, 'undo button disables after clearing its stack');
+  await waitFor(`(() => { const undo = document.querySelector('.board-toolbar [data-action="undo"]'); return undo?.getAttribute('aria-disabled') === 'true' && undo?.classList.contains('is-disabled'); })()`, 'undo button disables after clearing its stack');
   for (let attempt = 0; attempt < 30 && statSync(logFile).size >= logsBeforeCleanup; attempt += 1) await wait(100);
   assert(statSync(logFile).size < logsBeforeCleanup, 'runtime log is truncated by the cache cleanup');
+
+  // 12d. The toolbar order is fixed in this release. The inline 加油 control
+  //     still opens the encouragement panel beside the summary sentence.
+  await evaluate(`document.querySelector('.board-toolbar').scrollIntoView({ block: 'start' })`);
+  await wait(250);
+  assert(JSON.stringify(await evaluate(`[...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => node.dataset.tool)`)) === JSON.stringify(['new-goal', 'timer', 'appearance', 'settings', 'undo']), 'the toolbar buttons stay in their fixed release order');
+  assert(await evaluate(`(() => { const cheer = document.querySelector('.summary-row .summary-encouragement .summary-cheer'); return cheer?.textContent.trim() === '加油' && !cheer.querySelector('svg') && !!document.querySelector('.summary-encouragement .summary-quote') && !document.querySelector('.board-toolbar [data-tool="quotes"]'); })()`), 'the plain 加油 button sits inline with the encouragement sentence, not in the toolbar');
 
   // 13. The top-bar entry opens the separate transparent floating ball. Its
   //     skin can be switched live, clicking expands it, and the panel button restores the board.

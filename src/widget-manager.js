@@ -8,13 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { fail } from './store.js';
 import { appDirectory, defaultDataRoot } from './paths.js';
 
-const PLUGIN_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const pluginVersion = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const WIDGET_SOURCE = fileURLToPath(new URL('../widget/', import.meta.url));
 const STORE_SOURCE = fileURLToPath(new URL('./store.js', import.meta.url));
 const VIEW_SOURCE = fileURLToPath(new URL('./view.js', import.meta.url));
 const LAUNCH_VBS = fileURLToPath(new URL('../assets/launch-widget.vbs', import.meta.url));
 const SHORTCUT_VBS = fileURLToPath(new URL('../assets/create-shortcut.vbs', import.meta.url));
-const WIDGET_FILES = ['main.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css', 'timer-model.cjs', 'dock-policy.cjs'];
+const WIDGET_FILES = ['main.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css', 'timer-model.cjs', 'dock-policy.cjs', 'quote-model.cjs'];
 const DEFAULT_SETTINGS = { autoWithDSH: true, autostart: true };
 const windowless = { windowsHide: true };
 
@@ -105,9 +105,10 @@ export class WidgetManager {
     const targetExe = this.executablePath();
     const appDir = join(this.appDir, 'resources', 'app');
     await mkdir(appDir, { recursive: true });
+    const version = pluginVersion();
 
     const hash = createHash('sha256');
-    hash.update([PLUGIN_VERSION, sourceExe, statSync(sourceExe).size, statSync(sourceExe).mtimeMs].join('|'));
+    hash.update([version, sourceExe, statSync(sourceExe).size, statSync(sourceExe).mtimeMs].join('|'));
     for (const file of WIDGET_FILES) {
       const source = join(WIDGET_SOURCE, file);
       hash.update(file).update(readFileSync(source));
@@ -118,9 +119,9 @@ export class WidgetManager {
     hash.update('view.js').update(readFileSync(VIEW_SOURCE));
     await copyFile(VIEW_SOURCE, join(appDir, 'view.js'));
     await writeFile(join(appDir, 'package.json'), JSON.stringify({
-      name: 'dsh-plan-board-widget', productName: 'DSH PlanBoard', version: PLUGIN_VERSION, private: true, type: 'module', main: 'main.cjs',
+      name: 'dsh-plan-board-widget', productName: 'DSH PlanBoard', version, private: true, type: 'module', main: 'main.cjs',
     }, null, 2) + '\n', 'utf8');
-    await writeFile(join(this.appDir, 'app-runtime.json'), JSON.stringify({ pluginVersion: PLUGIN_VERSION, appHash: hash.digest('hex').slice(0, 16), dataRoot: this.root, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+    await writeFile(join(this.appDir, 'app-runtime.json'), JSON.stringify({ pluginVersion: version, appHash: hash.digest('hex').slice(0, 16), dataRoot: this.root, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
 
     // Reuse the stock Electron files without modifying the source install.
     for (const entry of readdirSync(electronDir, { withFileTypes: true })) {

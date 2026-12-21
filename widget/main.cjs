@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const timerModel = require('./timer-model.cjs');
+const quoteModel = require('./quote-model.cjs');
 const { shouldStayOnTop } = require('./dock-policy.cjs');
 
 function argument(name, fallback = '') {
@@ -21,6 +22,7 @@ const PLAN_FILE = path.join(DATA_ROOT, 'plan.json');
 const STATE_FILE = path.join(DATA_ROOT, 'widget-state.json');
 const BRIDGE_FILE = path.join(DATA_ROOT, 'bridge.json');
 const TIMER_FILE = path.join(DATA_ROOT, 'timer.json');
+const QUOTES_FILE = path.join(DATA_ROOT, 'quotes.json');
 const PID_FILE = path.join(DATA_ROOT, 'widget.pid');
 const LOG_FILE = path.join(DATA_ROOT, 'widget.log');
 const SCRIPT_DIR = __dirname;
@@ -36,6 +38,18 @@ const DOCK_SETTLE_MS = 140;
 const BALL_SIZE = 96;
 const BALL_W = 300;
 const BALL_H = 132;
+const TOOLBAR_KEYS = ['timer', 'appearance', 'settings', 'undo'];
+
+function normalizeToolbarOrder(value) {
+  const order = [];
+  if (Array.isArray(value)) {
+    for (const key of value) {
+      if (TOOLBAR_KEYS.includes(key) && !order.includes(key)) order.push(key);
+    }
+  }
+  for (const key of TOOLBAR_KEYS) if (!order.includes(key)) order.push(key);
+  return order;
+}
 
 app.setName('日行');
 app.setAppUserModelId('local.dsh.planboard');
@@ -73,6 +87,7 @@ if (!gotLock) {
   let geometryTimer = null;
   let timerTicker = null;
   let timerData = timerModel.emptyTimerData();
+  let quoteData = quoteModel.emptyQuoteState();
   let missedTimerRecord = null;
   let lastRaw = null;
   let lastError = null;
@@ -110,6 +125,7 @@ if (!gotLock) {
       defaultHorizon: 'short', promptOnAllSteps: true, edgeDock: true,
       syncOnStartup: true,
       ballMode: false, ballX: null, ballY: null,
+      toolbarOrder: [...TOOLBAR_KEYS],
     };
   }
 
@@ -131,6 +147,7 @@ if (!gotLock) {
       if (typeof raw.ballMode === 'boolean') base.ballMode = raw.ballMode;
       if (Number.isFinite(raw.ballX)) base.ballX = Math.round(raw.ballX);
       if (Number.isFinite(raw.ballY)) base.ballY = Math.round(raw.ballY);
+      base.toolbarOrder = normalizeToolbarOrder(raw.toolbarOrder);
     } catch { /* first run */ }
     return base;
   }
@@ -152,6 +169,29 @@ if (!gotLock) {
       saveTimer = null;
       persistSettings();
     }, 300);
+  }
+
+  function saveQuoteFile() {
+    try {
+      ensureDir();
+      const tmp = `${QUOTES_FILE}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(quoteData, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmp, QUOTES_FILE);
+    } catch (error) {
+      log(`save quotes failed: ${error.message}`);
+    }
+  }
+
+  function loadQuoteFile() {
+    let raw = null;
+    try {
+      raw = JSON.parse(fs.readFileSync(QUOTES_FILE, 'utf8'));
+    } catch { /* first run or unreadable file: start with a fresh pick */ }
+    const previous = raw && typeof raw === 'object' ? raw.currentId : null;
+    quoteData = quoteModel.normalizeQuoteState(raw);
+    const hadCurrent = Boolean(quoteModel.quoteById(quoteData.currentId));
+    quoteModel.ensureCurrentQuote(quoteData);
+    if (!raw || !hadCurrent || quoteData.currentId !== previous) saveQuoteFile();
   }
 
   function initialBounds() {
@@ -267,6 +307,7 @@ if (!gotLock) {
       ballMode: settings.ballMode === true,
       ballExpanded,
       dockMode,
+      toolbarOrder: [...settings.toolbarOrder],
     };
   }
 
@@ -1121,6 +1162,39 @@ if (!gotLock) {
       return { ok: true, removedCount: result.removedCount, snapshot: timerView() };
     } catch (error) { return timerFailure(error); }
   });
+  ipcMain.handle('quotes:get', () => quoteModel.quoteSnapshot(quoteData));
+  ipcMain.handle('quotes:next', (_event, reason) => {
+    try {
+      const result = quoteModel.nextQuote(quoteData, reason === 'reconnect' ? 'reconnect' : 'manual');
+      if (result.changed) saveQuoteFile();
+      return { ok: true, changed: result.changed, snapshot: result.snapshot };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : '切换鼓励语失败。' };
+    }
+  });
+  ipcMain.handle('quotes:pick', (_event, id) => {
+    try {
+      const result = quoteModel.pickQuote(quoteData, String(id || ''));
+      if (result.changed) saveQuoteFile();
+      return { ok: true, changed: result.changed, snapshot: result.snapshot };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : '选择鼓励语失败。' };
+    }
+  });
+  ipcMain.handle('quotes:favorite', (_event, id) => {
+    try {
+      const result = quoteModel.toggleFavorite(quoteData, String(id || ''));
+      saveQuoteFile();
+      return { ok: true, favorite: result.favorite, snapshot: result.snapshot };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : '收藏鼓励语失败。' };
+    }
+  });
+  ipcMain.handle('quotes:auto-update', (_event, enabled) => {
+    const snapshot = quoteModel.setAutoUpdate(quoteData, enabled === true);
+    saveQuoteFile();
+    return { ok: true, snapshot };
+  });
   ipcMain.handle('cache:clear', async (_event, options) => {
     const choice = options && typeof options === 'object' ? options : {};
     const removed = { timerHistory: 0, undoStack: 0, history: 0, logs: false };
@@ -1176,6 +1250,7 @@ if (!gotLock) {
       if (!patch.edgeDock && dockMode !== 'normal') leaveDocked();
     }
     if (patch && typeof patch.syncOnStartup === 'boolean') settings.syncOnStartup = patch.syncOnStartup;
+    if (patch && Array.isArray(patch.toolbarOrder)) settings.toolbarOrder = normalizeToolbarOrder(patch.toolbarOrder);
     persistSettings();
     sendWindowState();
     return settingsSnapshot();
@@ -1254,6 +1329,7 @@ if (!gotLock) {
     ensureDir();
     settings = loadSettings();
     loadTimerFile();
+    loadQuoteFile();
     Menu.setApplicationMenu(null);
     const startInBall = settings.ballMode === true;
     settings.ballMode = false;

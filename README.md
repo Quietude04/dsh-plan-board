@@ -1,11 +1,11 @@
-# 日行 · dsh-plan-board
+# 日行（Rising） · dsh-plan-board
 
 **中文** | [English](README.en.md)
 
 > [!IMPORTANT]
 > **AI 生成归属**：本项目的全部代码与文档由 **DeepSeek Harness（DSH）中的 DeepSeek-V4.1-Flash（High）** 生成；用户提出需求、参与测试、验收并授权发布。引用或复用前请谨慎核对实现、测试范围与引用来源，详见 [AI 生成归属与引用说明](AI-ATTRIBUTION.md)。
 
-日行把你在 DeepSeek Harness（DSH）里谈到的目标、打算、已完成事项和下一步，整理成一份可以长期维护的规划。它有两个入口：DSH 左侧的「日行」页面，以及 Windows 桌面上一个**独立运行、可置顶**的挂件应用。
+日行（Rising）把你在 DeepSeek Harness（DSH）里谈到的目标、打算、已完成事项和下一步，整理成一份可以长期维护的规划。它有两个入口：DSH 左侧的「日行」页面，以及 Windows 桌面上一个**独立运行、可置顶**的挂件应用。
 
 ![日行桌面挂件](docs/widget-preview.png)
 
@@ -25,7 +25,7 @@
 - **专注计时**：提供倒计时、正计时和番茄钟三种模式，可暂停、继续、结束并保存或取消本次。计时可以只记录时长，也可以关联目标及其未完成步骤。计时历史可单条删除，也可在计时面板直接清空。
 - **每日打卡与专注统计**：并非每个长期目标都需要打卡。开始倒计时或番茄钟时，可以为选中的长期目标勾选「本次计时结束后，同时记入每日打卡」；结束时才会记录当天打卡。已开启打卡的目标可在详情中查看连续天数、最长连续、累计天数和最近 8 周记录，并补记或取消过去的日期。关联过计时的目标还会显示专注次数、累计时长、专注天数、近 7 天柱状图和最近记录。计时或打卡不会自动完成步骤或目标。
 - **悬浮球与贴边收纳**：顶栏按钮可以把挂件收成始终置顶的极简圆环时钟球；点击展开操作面板，按住即可拖动。把完整面板拖到屏幕顶部并松开后，窗口会完全滑出屏幕；指针移到顶部时再滑出，不留下可见边条。收纳期间窗口保持置顶，离开后恢复原来的置顶设置。
-- **进度鼓励语**：汇总行只显示进行中的目标数量，右侧是一句可点击切换的鼓励语（内置 30 句）；步骤进度保留在各自的目标卡中。
+- **加油与鼓励语**：汇总行显示进行中的目标数量，右侧的鼓励语左边带一个只显示文字的「加油」小按钮。点它或点句子本身，都能打开鼓励语面板，从 30 句中文和 10 句英文中任选一句；语句旁的爱心用来收藏喜欢的那一句。重新连接 DSH 时，默认会换一句新的鼓励语，可在面板里关闭「连接 DSH 时自动换一句」；收藏的句子始终不会被自动换掉。步骤进度保留在各自的目标卡中。
 - **启动同步与本地优先**：每次启动 DSH 时，插件向主规划对话发送一次轻量检查请求，并清理超过保留期的普通已完成目标。规划数据、设置和计时记录都保存在本机，没有遥测，挂件也不开放网络端口。关闭 DSH 后，独立挂件仍可运行。
 
 | 目标详情与日期修改 | 设置与保留期限 |
@@ -43,6 +43,10 @@
 | 极简圆环悬浮球 | 悬浮球展开面板 |
 | --- | --- |
 | ![极简圆环悬浮球](docs/widget-ball-compact.png) | ![悬浮球展开面板](docs/widget-ball.png) |
+
+| 加油与鼓励语面板 |
+| --- |
+| ![加油与鼓励语面板](docs/widget-quotes.png) |
 
 ## 快速开始
 
@@ -89,7 +93,7 @@
 
 DSH 每次启动并加载插件后，会检查本地数据，并向绑定的主规划对话排队发送一次同步请求，询问是否有漏记的目标、完成事项或下一步。主对话随后简短汇报，不会贴出整份清单；同一 DSH 进程只发一次。可以在「设置」里关闭，关闭后手动整理仍然可用。没有绑定主对话或主对话尚未就绪时，界面会显示原因，数据仍可读写。
 
-DSH 进程定期写入连接心跳；挂件据此显示「DSH 已连接」或「独立运行」。挂件超过 45 秒收不到心跳时显示为独立运行；重新打开 DSH 后会恢复连接。
+DSH 进程定期写入连接心跳；挂件据此显示「DSH 已连接」或「独立运行」。挂件超过 45 秒收不到心跳时显示为独立运行；重新打开 DSH 后会恢复连接。重新连接时，汇总行的鼓励语会按面板里的设置刷新；已收藏的句子保持不变。
 
 ### 独立桌面应用
 
@@ -121,8 +125,8 @@ DSH 进程定期写入连接心跳；挂件据此显示「DSH 已连接」或「
 
 - **DSH 插件（`src/`）**：`index.js` 注册 `plan_*` 工具、页面路由、助手提示和启动同步；`store.js` 负责规划数据、文件锁、版本校验、撤销与历史；`view.js` 负责下一步推荐和视图数据；`widget-manager.js` 负责独立挂件的运行时和启动管理。
 - **DSH 页面（`client.js`）**：注册左侧「日行」入口，通过 `/api/plugins/dsh-plan-board` 读取状态和执行操作，与挂件共享同一份数据。
-- **桌面挂件（`widget/`）**：Electron 主进程（`main.cjs`）、预加载层（`preload.cjs`）、界面（`renderer.js` / `styles.css`）、计时状态机（`timer-model.cjs`）和停靠策略（`dock-policy.cjs`）。界面通过预加载层读写本地数据，不开放网络端口。
-- **共享数据**：`plan.json` 保存目标、步骤、备注和设置；`timer.json` 保存当前计时和历史；`widget-state.json` 保存窗口与外观偏好；`bridge.json` 保存 DSH 连接心跳和启动检查状态。
+- **桌面挂件（`widget/`）**：Electron 主进程（`main.cjs`）、预加载层（`preload.cjs`）、界面（`renderer.js` / `styles.css`）、计时状态机（`timer-model.cjs`）、鼓励语选择与收藏（`quote-model.cjs`）和停靠策略（`dock-policy.cjs`）。界面通过预加载层读写本地数据，不开放网络端口。
+- **共享数据**：`plan.json` 保存目标、步骤、备注和设置；`timer.json` 保存当前计时和历史；`quotes.json` 保存当前鼓励语、收藏和「连接时自动换一句」开关；`widget-state.json` 保存窗口与外观偏好；`bridge.json` 保存 DSH 连接心跳和启动检查状态。
 - **一致性**：每次写入都会校验目标版本，并使用文件锁、原子替换、撤销栈和历史记录；过期请求会收到冲突提示，不会静默覆盖新数据。
 
 更多实现细节见仓库源码和 [CHANGELOG.md](CHANGELOG.md)。
@@ -135,7 +139,7 @@ dsh-plan-board/
 ├─ widget/               # 独立 Electron 挂件：主进程、预加载、界面、计时、停靠
 ├─ assets/               # 无控制台启动器和快捷方式脚本
 ├─ client.js             # DSH 左侧「日行」页面
-├─ tests/                # 40 项 Node 单元测试
+├─ tests/                # 45 项 Node 单元测试
 ├─ tools/                # 真实挂件 smoke test 与 UI 交互检查
 ├─ docs/                 # 界面截图
 ├─ CHANGELOG.md
@@ -148,19 +152,19 @@ dsh-plan-board/
 需要 Node.js 22+。
 
 ```powershell
-node --test tests\store.test.js tests\bridge.test.js tests\paths.test.js tests\client.test.js tests\timer.test.js
+node --test tests\store.test.js tests\bridge.test.js tests\paths.test.js tests\client.test.js tests\timer.test.js tests\quotes.test.js
 npm run check
 node tools\smoke-widget.mjs
 Get-CimInstance Win32_Process -Filter "Name='PlanBoard.exe'" | Where-Object { $_.CommandLine -match '\.smoke-data' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 node tools\ui-check.mjs
 ```
 
-- **40 项单元测试**覆盖存储、撤销与冲突、主对话约束、建议备注、完成询问、清理与成就、启动通知与心跳、旧数据迁移、快捷方式、客户端入口、目标删除、打卡历史、撤销步数、计时模型与状态修复、分类缓存清理，以及收纳期间的临时置顶策略。
-- **`smoke-widget` 与 `ui-check`** 只使用仓库内 `.smoke-data` 的隔离数据、运行时和快捷方式；启动真实挂件并通过 DevTools 协议验证主要交互和界面。上面清理测试进程的命令只匹配带 `.smoke-data` 的测试实例。
+- **45 项单元测试**覆盖存储、撤销与冲突、主对话约束、建议备注、完成询问、清理与成就、启动通知与心跳、旧数据迁移、快捷方式、客户端入口、目标删除、打卡历史、撤销步数、计时模型与状态修复、分类缓存清理、收纳期间的临时置顶策略，以及鼓励语的中英选择、收藏和自动换句。
+- **`smoke-widget` 与 `ui-check`** 只使用仓库内 `.smoke-data` 的隔离数据、运行时和快捷方式；启动真实挂件并通过 DevTools 协议验证主要交互和界面。上面清理测试进程的命令只匹配带 `.smoke-data` 的测试实例。界面检查还覆盖行内「加油」入口、鼓励语面板、收藏与重连后的换句逻辑。
 
 ## 版本管理
 
-仓库使用语义化版本和 `vX.Y.Z` 标签，每个版本的变化记录在 [CHANGELOG.md](CHANGELOG.md)。当前发布版本为 `0.6.1`；`main` 分支保持可运行，发布前需通过单元测试与 `npm run check`，GitHub Actions 会在 Windows runner 上再次执行这些检查。
+仓库使用语义化版本和 `vX.Y.Z` 标签，每个版本的变化记录在 [CHANGELOG.md](CHANGELOG.md)。当前版本为 `0.6.2`（上一发布版本为 `0.6.1`）。`main` 分支保持可运行，发布前需通过单元测试与 `npm run check`，GitHub Actions 会在 Windows runner 上再次执行这些检查。
 
 发现问题欢迎提交 Issue；贡献代码前请先开 Issue 讨论范围，并在 PR 中说明测试结果。
 

@@ -351,8 +351,42 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.summary-encouragement {
+  display: flex;
+  flex: 1 1 190px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.summary-cheer {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  color: var(--accent-strong);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.summary-cheer:hover {
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface));
+  border-color: var(--accent);
+}
+
+.summary-cheer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .summary-quote {
-  flex: 1 1 140px;
+  flex: 1 1 90px;
   min-width: 0;
   overflow: hidden;
   appearance: none;
@@ -1031,6 +1065,7 @@ button {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 10px;
+  user-select: none;
 }
 
 .empty .board-toolbar {
@@ -2813,4 +2848,218 @@ body.is-ball-mode .ball-root {
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* Toolbar long-press reordering */
+.board-toolbar.is-reordering {
+  position: relative;
+}
+
+.board-toolbar .tool-btn[data-tool]:not([data-tool="new-goal"]) {
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+}
+
+.tool-drag-placeholder {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px dashed var(--accent-line);
+  border-radius: 8px;
+}
+
+.tool-btn.is-dragging {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--accent-line);
+  border-radius: 8px;
+  cursor: grabbing;
+  opacity: 0.96;
+  box-shadow: 0 10px 24px color-mix(in srgb, #1d2a22 24%, transparent);
+  transition: none;
+  transform-origin: center;
+}
+
+/* Encouragement sentence picker */
+.quotes-modal {
+  gap: 12px;
+}
+
+.quotes-current {
+  padding: 11px 13px 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: 12px;
+}
+
+.quotes-current-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 5px;
+}
+
+.quotes-current-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.quote-current-fav {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--surface);
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.quote-current-fav.is-favorite {
+  color: #b64d6a;
+  background: #fff0f4;
+  border-color: #f1bfcd;
+}
+
+.quotes-auto-wrap {
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.quotes-auto-wrap .field-hint {
+  margin-top: 4px;
+}
+
+.quotes-group-title {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 680;
+  letter-spacing: 0.03em;
+}
+
+.quotes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quote-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 7px 7px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.quote-item.is-current {
+  background: color-mix(in srgb, var(--accent-soft) 64%, var(--surface));
+  border-color: var(--accent-line);
+}
+
+.quote-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 1px 0;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.65;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.quote-text:hover {
+  color: var(--accent-strong);
+}
+
+.quote-text[lang="en"] {
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.quote-fav {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.quote-fav:hover {
+  color: #b64d6a;
+  background: color-mix(in srgb, #f6bfd0 24%, transparent);
+}
+
+.quote-heart {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.quote-item.is-favorite .quote-fav,
+.quotes-current .is-favorite {
+  color: #c75171;
+}
+
+.quote-item.is-favorite .quote-heart,
+.quotes-current .is-favorite .quote-heart {
+  fill: #e86f92;
+  stroke: #e86f92;
+}
+
+/* The undo button can be dragged even when there is nothing to undo yet. It
+   keeps its dimmed state, and clicking it only explains that the stack is empty. */
+.board-toolbar .tool-btn[data-tool]:not([data-tool="new-goal"]) {
+  cursor: grab;
+}
+
+.tool-btn.is-disabled {
+  opacity: 0.45;
+}
+
+.tool-btn.is-disabled:hover {
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+@media (prefers-color-scheme: dark) {
+  .quote-current-fav.is-favorite {
+    color: #ffc1d2;
+    background: color-mix(in srgb, #d45d7f 24%, var(--surface));
+    border-color: color-mix(in srgb, #e86f92 48%, var(--line));
+  }
+
+  .quote-fav:hover {
+    background: color-mix(in srgb, #e86f92 20%, transparent);
+  }
 }
