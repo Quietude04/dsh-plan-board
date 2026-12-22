@@ -232,8 +232,14 @@ async function main() {
   assert(summaryLook.text.length > 0 && !summaryLook.rowText.includes('已完成步骤'), 'the summary row replaces completed-step counts with an encouraging line');
   assert(summaryLook.overflow === 'hidden' && summaryLook.nowrap === 'nowrap', 'the encouraging line lives in a horizontal single-line scroller');
   assert(summaryLook.align === 'right' && summaryLook.cursor === 'pointer' && summaryLook.tag === 'BUTTON', 'the encouraging line is right-aligned and clickable');
+  const firstSummaryText = summaryLook.text;
+  await click('.summary-quote');
+  await waitFor(`!document.querySelector('.quotes-modal') && document.querySelector('.summary-quote-track')?.textContent !== ${JSON.stringify(firstSummaryText)}`, 'clicking the summary encouragement cycles to the next sentence without opening the picker');
+  const cycledQuote = currentQuotes();
+  summaryLook.text = await evaluate(`document.querySelector('.summary-quote-track')?.textContent || ''`);
+  assert(cycledQuote.quotes.find(item => item.id === cycledQuote.currentId)?.text === summaryLook.text, 'the cycled summary sentence is persisted as the current quote');
   await click('.board-toolbar [data-tool="quotes"]');
-  await waitFor(`!!document.querySelector('.quotes-modal')`, 'encouragement picker opens from the summary');
+  await waitFor(`!!document.querySelector('.quotes-modal')`, 'the toolbar 加油 button opens the encouragement picker');
   const library = await evaluate(`(() => ({
     total: document.querySelectorAll('.quote-item').length,
     zh: document.querySelectorAll('.quote-item .quote-text:not([lang="en"])').length,
@@ -251,12 +257,12 @@ async function main() {
     customButton: document.querySelector('#quoteCustomForm button[type="submit"]')?.textContent || '',
     countLine: document.querySelector('.quotes-count-line')?.textContent || '',
   }))()`);
-  assert(library.total === 40 && library.recommended === 40 && library.zh > 0 && library.en > 0, 'the picker opens with forty generated recommendations mixing Chinese and English');
+  assert(library.total === 40 && library.recommended === 40 && library.zh > 0 && library.en > 0, 'the picker opens with forty bundled recommendations mixing Chinese and English');
   assert(library.current === summaryLook.text && library.active === summaryLook.text, 'the picker marks the sentence shown on the summary row');
   assert(library.recommended === 40 && library.favoriteHidden && library.mineHidden, 'the fresh library has 40 recommendations and empty favourite/mine groups');
-  assert(library.refreshText === '换一批' && library.status.includes('未连接 DSH') && library.status.includes('离线生成 40 句'), 'the refresh controls explain offline generation while DSH is disconnected');
+  assert(library.refreshText === '换一批' && library.status.includes('未连接 DSH') && library.status.includes('保留上次的鼓励语'), 'the refresh controls explain that offline no new batch is made while DSH is disconnected');
   assert(library.auto === true && library.autoLabel.includes('自动换一批新的鼓励语'), 'the auto-refresh option is on and describes a batch refresh');
-  assert(library.customMax === 200 && library.customButton === '添加并收藏', 'the add-your-own sentence form is available');
+  assert(library.customMax === 200 && library.customButton === '添加', 'the add-your-own sentence form is available');
   assert(library.countLine.includes('共 40 句') && library.countLine.includes('推荐组 40') && library.countLine.includes('收藏 0') && library.countLine.includes('我自己 0'), 'the picker totals count custom and favourite sentences separately');
   await wait(350);
   await screenshot('ui-02-quotes.png');
@@ -320,27 +326,34 @@ async function main() {
   await waitNode(() => {
     const s = currentQuotes();
     const item = s.quotes.find(q => q.text === '这是我自己写给未来的话。');
-    return Boolean(item && item.source === 'custom' && item.favorite === true && s.currentId === item.id);
-  }, 'custom sentence saved in 我自己, favourited and shown as current');
+    return Boolean(item && item.source === 'custom' && item.favorite === false && s.currentId === item.id);
+  }, 'custom sentence saved in 我自己 without a favourite flag and shown as current');
   const customState = await evaluate(`(() => {
     const m = window.__quoteStable;
     const customRow = document.querySelector('[data-quote-list="mine"] .quote-item');
     if (customRow) window.__quoteStable.customRow = customRow;
     const groups = Object.fromEntries([...document.querySelectorAll('.quotes-group')].map(group => [group.dataset.quoteGroup, { hidden: group.hidden, count: group.querySelectorAll('.quote-item').length }]));
+    const action = customRow?.querySelector('.quote-fav');
+    const currentAction = document.querySelector('.quotes-current .quote-current-fav');
     return {
       modalSame: m.modal === document.querySelector('.quotes-modal'), sheetSame: m.sheet === document.querySelector('.modal-sheet'),
       autoSame: m.auto === document.getElementById('quotesAutoUpdate'), refreshSame: m.refresh === document.querySelector('[data-action="quotes-refresh"]'),
       favoriteRowSame: m.row === document.querySelector('.quote-item[data-quote-id="' + ${JSON.stringify(picked.id)} + '"]'),
       customRowSource: customRow?.dataset.quoteSource || '', customCurrent: customRow?.classList.contains('is-current') === true, customFavourite: customRow?.classList.contains('is-favorite') === true,
+      customAction: action?.dataset.action || '', customHeart: Boolean(customRow?.querySelector('.quote-heart')), customTrash: Boolean(customRow?.querySelector('.quote-delete')),
+      customButtonLabel: action?.getAttribute('aria-label') || '', currentAction: currentAction?.dataset.action || '',
+      currentLabel: document.querySelector('.quote-current-label')?.textContent || '', currentHeart: Boolean(currentAction?.querySelector('.quote-heart')),
       inputCleared: document.getElementById('quoteCustomInput')?.value === '', inputFocused: document.activeElement?.id === 'quoteCustomInput',
       groups, countLine: document.querySelector('.quotes-count-line')?.textContent || '',
     };
   })()`);
   assert(customState.modalSame && customState.sheetSame && customState.autoSame && customState.refreshSame && customState.favoriteRowSame, 'adding a custom sentence updates the open dialog in place');
-  assert(customState.customRowSource === 'custom' && customState.customCurrent && customState.customFavourite, 'the custom row is current and has a solid favourite heart');
+  assert(customState.customRowSource === 'custom' && customState.customCurrent && customState.customFavourite === false, 'the custom row is current and does not enter the favourite state');
+  assert(customState.customAction === 'quote-delete' && customState.customTrash && !customState.customHeart && customState.customButtonLabel.includes('删除'), 'the custom row uses a delete button instead of a favourite heart');
+  assert(customState.currentAction === 'quote-delete' && customState.currentLabel === '删除' && !customState.currentHeart, 'the current-sentence card also offers delete rather than favourite for a custom sentence');
   assert(customState.inputCleared && customState.inputFocused, 'the custom input clears and regains focus for another sentence');
-  assert(customState.groups.recommended.count === 39 && customState.groups.favorite.count === 1 && !customState.groups.mine.hidden && customState.groups.mine.count === 1, 'a custom favourite appears only in 我自己 and does not consume a favourite slot');
-  assert(customState.countLine.includes('共 41 句') && customState.countLine.includes('推荐组 39') && customState.countLine.includes('收藏 1') && customState.countLine.includes('我自己 1'), 'the totals count custom favourites in 我自己 with preserved favourites in 收藏');
+  assert(customState.groups.recommended.count === 39 && customState.groups.favorite.count === 1 && !customState.groups.mine.hidden && customState.groups.mine.count === 1, 'a custom sentence appears only in 我自己 and does not consume a favourite slot');
+  assert(customState.countLine.includes('共 41 句') && customState.countLine.includes('推荐组 39') && customState.countLine.includes('收藏 1') && customState.countLine.includes('我自己 1'), 'the totals count the custom sentence in 我自己 with the preserved favourite in 收藏');
   await screenshot('ui-02-quotes-groups.png');
 
   const offlinePick = await evaluate(`(() => {
@@ -350,25 +363,16 @@ async function main() {
     pick.click();
     return result;
   })()`);
-  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(offlinePick.text)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(offlinePick.text)}`, 'a built-in sentence is selected before the offline batch');
+  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(offlinePick.text)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(offlinePick.text)}`, 'a recommended sentence is selected before trying 换一批 without DSH');
   const beforeOffline = currentQuotes();
-  const oldGeneratedIds = beforeOffline.quotes.filter(item => item.source === 'generated' && item.favorite !== true).map(item => item.id);
   const preservedTexts = beforeOffline.quotes.filter(item => item.source === 'custom' || item.favorite === true).map(item => item.text);
-  assert(oldGeneratedIds.length === 39 && preservedTexts.length === 2, 'before refreshing there are 39 unfavourited generated slots and two protected ones');
+  assert(beforeOffline.quotes.filter(item => item.source !== 'custom' && item.favorite !== true).length === 39 && preservedTexts.length === 2, 'before the offline click there are 39 unfavourited slots and two protected ones');
   await click('[data-action="quotes-refresh"]');
-  await waitNode(() => {
-    const s = currentQuotes();
-    const generated = s.quotes.filter(item => item.source === 'generated' && item.favorite !== true);
-    const kept = s.quotes.filter(item => item.source === 'custom' || item.favorite === true);
-    return generated.length === 40 && generated.every(item => item.id.startsWith('gen-offline-'))
-      && !generated.some(item => oldGeneratedIds.includes(item.id))
-      && generated.every(item => !preservedTexts.includes(item.text))
-      && s.currentId !== offlinePick.id && kept.length === 2;
-  }, 'offline 换一批 creates 40 fresh mixed sentences and keeps both protected sentences', 12000);
+  await waitFor(`document.getElementById('toast')?.textContent.includes('未连接 DSH，已保留当前鼓励语；连接后再换一批。')`, '换一批 without DSH explains that it kept the current library');
+  await wait(400);
   const afterOffline = currentQuotes();
-  const offlineCurrentText = afterOffline.quotes.find(item => item.id === afterOffline.currentId)?.text || '';
-  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(offlineCurrentText)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(offlineCurrentText)}`, 'the new offline batch picks a fresh current sentence');
-  await waitFor(`document.querySelector('.quotes-count-line')?.textContent.includes('共 42 句') && document.querySelector('.quotes-count-line')?.textContent.includes('推荐组 40') && document.querySelector('.quotes-count-line')?.textContent.includes('收藏 1') && document.querySelector('.quotes-count-line')?.textContent.includes('我自己 1')`, 'the offline batch adds forty recommendation slots beside the one favourite and one custom sentence');
+  assert(JSON.stringify(afterOffline) === JSON.stringify(beforeOffline), 'pressing 换一批 without DSH leaves quotes.json completely unchanged');
+  assert(await evaluate(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(offlinePick.text)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(offlinePick.text)}`), 'pressing 换一批 without DSH leaves the current sentence visible and unchanged');
   const afterOfflineUi = await evaluate(`(() => {
     const m = window.__quoteStable;
     return {
@@ -376,16 +380,20 @@ async function main() {
       autoSame: m.auto === document.getElementById('quotesAutoUpdate'), refreshSame: m.refresh === document.querySelector('[data-action="quotes-refresh"]'),
       favoriteRowSame: m.row === document.querySelector('.quote-item[data-quote-id="' + ${JSON.stringify(picked.id)} + '"]'),
       customRowSame: m.customRow === document.querySelector('[data-quote-list="mine"] .quote-item'),
-      customFavourite: document.querySelector('[data-quote-list="mine"] .quote-item')?.classList.contains('is-favorite') === true,
+      customAction: document.querySelector('[data-quote-list="mine"] .quote-item .quote-fav')?.dataset.action || '',
+      customHeart: Boolean(document.querySelector('[data-quote-list="mine"] .quote-item .quote-heart')),
+      customTrash: Boolean(document.querySelector('[data-quote-list="mine"] .quote-item .quote-delete')),
       refreshEnabled: document.querySelector('[data-action="quotes-refresh"]')?.disabled === false,
+      status: document.querySelector('.quotes-refresh-status')?.textContent || '',
       summary: document.querySelector('.summary-quote-track')?.textContent || '',
     };
   })()`);
-  assert(afterOfflineUi.modalSame && afterOfflineUi.sheetSame && afterOfflineUi.autoSame && afterOfflineUi.refreshSame, 'offline refresh keeps the dialog and its controls mounted');
-  assert(afterOfflineUi.favoriteRowSame && afterOfflineUi.customRowSame && afterOfflineUi.customFavourite && afterOfflineUi.refreshEnabled, 'offline refresh preserves protected rows and re-enables 换一批');
-  assert(afterOfflineUi.summary === offlineCurrentText && offlineCurrentText !== offlinePick.text, 'offline refresh visibly replaces the current sentence at the same time');
-  assert(afterOffline.quotes.filter(item => item.favorite === true).length === 2, 'the built-in favourite and the custom favourite both survive the offline refresh');
-  await screenshot('ui-02-quotes-offline-refresh.png');
+  assert(afterOfflineUi.modalSame && afterOfflineUi.sheetSame && afterOfflineUi.autoSame && afterOfflineUi.refreshSame, 'the offline click keeps the dialog and its controls mounted');
+  assert(afterOfflineUi.favoriteRowSame && afterOfflineUi.customRowSame && afterOfflineUi.customAction === 'quote-delete' && afterOfflineUi.customTrash && !afterOfflineUi.customHeart && afterOfflineUi.refreshEnabled, 'the offline click preserves rows and leaves delete and 换一批 available');
+  assert(afterOfflineUi.summary === offlinePick.text && afterOfflineUi.status.includes('保留上次的鼓励语'), 'the offline status explains that the last saved library stays');
+  assert(afterOffline.quotes.filter(item => item.favorite === true).length === 1 && afterOffline.quotes.length === 41, 'the saved library, its favourite, and the custom sentence are untouched');
+  await wait(4200);
+  await screenshot('ui-02-quotes-offline-kept.png');
 
   // A DSH instance that was already running before the widget boots triggers one startup auto-refresh.
   const now = new Date().toISOString();
@@ -429,8 +437,48 @@ async function main() {
   })()`);
   assert(afterDshUi.modalSame && afterDshUi.sheetSame && afterDshUi.favoriteRowSame && afterDshUi.customRowSame, 'a DSH-generated batch updates the same open dialog without rebuilding it');
   assert(afterDshUi.buttonText === '换一批' && afterDshUi.status.includes('已更新 40 句新的鼓励语'), 'the finished DSH batch is reported in place');
-  assert(afterDsh.quotes.filter(item => item.favorite === true).length === 2, 'the two favourites remain after the DSH-generated startup batch');
+  assert(afterDsh.quotes.filter(item => item.favorite === true).length === 1 && afterDsh.quotes.filter(item => item.source === 'custom').length === 1, 'the favourite and the custom sentence remain after the DSH-generated startup batch');
   await screenshot('ui-02-quotes-dsh-refresh.png');
+
+  // A user-written sentence can be removed directly; the rest of the library
+  // stays, the dialog is not rebuilt, and the current card returns to favourite.
+  const removeText = '这句话写完就删掉。';
+  await evaluate(`(() => { const input = document.getElementById('quoteCustomInput'); input.value = ${JSON.stringify(removeText)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await click('#quoteCustomForm button[type="submit"]');
+  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(removeText)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(removeText)}`, 'a second custom sentence becomes current before deletion');
+  await waitNode(() => {
+    const s = currentQuotes();
+    const item = s.quotes.find(q => q.text === '这句话写完就删掉。');
+    return Boolean(item && item.source === 'custom' && item.favorite === false && s.currentId === item.id);
+  }, 'a second custom sentence is stored without a favourite flag');
+  const beforeDelete = currentQuotes();
+  const deleteLook = await evaluate(`(() => {
+    const row = document.querySelector('[data-quote-list="mine"] .quote-item.is-current');
+    const action = row?.querySelector('.quote-fav');
+    const currentAction = document.querySelector('.quotes-current .quote-current-fav');
+    return { rowAction: action?.dataset.action || '', rowTrash: Boolean(row?.querySelector('.quote-delete')), rowHeart: Boolean(row?.querySelector('.quote-heart')),
+      currentAction: currentAction?.dataset.action || '', currentLabel: document.querySelector('.quote-current-label')?.textContent || '', currentTrash: Boolean(currentAction?.querySelector('.quote-delete')),
+      modalSame: window.__quoteStable.modal === document.querySelector('.quotes-modal'), sheetSame: window.__quoteStable.sheet === document.querySelector('.modal-sheet') };
+  })()`);
+  assert(deleteLook.rowAction === 'quote-delete' && deleteLook.rowTrash && !deleteLook.rowHeart && deleteLook.currentAction === 'quote-delete' && deleteLook.currentTrash && deleteLook.currentLabel === '删除', 'custom rows and the current card both show the delete control');
+  await click('[data-quote-list="mine"] .quote-item.is-current [data-action="quote-delete"]');
+  await waitNode(() => {
+    const s = currentQuotes();
+    return !s.quotes.some(q => q.text === '这句话写完就删掉。') && s.quotes.length === beforeDelete.quotes.length - 1
+      && s.quotes.filter(q => q.source === 'custom').length === 1 && s.quotes.some(q => q.text === '这是我自己写给未来的话。');
+  }, 'deleting a custom sentence removes only that sentence and keeps the other custom sentence');
+  await waitFor(`document.getElementById('toast')?.textContent.includes('已删除这句鼓励语')`, 'deleting a custom sentence shows a confirmation toast');
+  const afterDelete = await evaluate(`(() => {
+    const currentAction = document.querySelector('.quotes-current .quote-current-fav');
+    return { modalSame: window.__quoteStable.modal === document.querySelector('.quotes-modal'), sheetSame: window.__quoteStable.sheet === document.querySelector('.modal-sheet'),
+      currentAction: currentAction?.dataset.action || '', currentLabel: document.querySelector('.quote-current-label')?.textContent || '', currentHeart: Boolean(currentAction?.querySelector('.quote-heart')),
+      currentTrash: Boolean(currentAction?.querySelector('.quote-delete')), mine: document.querySelectorAll('[data-quote-list="mine"] .quote-item').length,
+      countLine: document.querySelector('.quotes-count-line')?.textContent || '' };
+  })()`);
+  assert(afterDelete.modalSame && afterDelete.sheetSame && afterDelete.mine === 1, 'deleting a custom sentence keeps the dialog mounted and updates the 我自己 group in place');
+  assert(afterDelete.currentAction === 'quote-favorite' && afterDelete.currentLabel !== '删除' && afterDelete.currentHeart && !afterDelete.currentTrash, 'after deletion the current card returns to the normal favourite control');
+  assert(afterDelete.countLine.includes('共 42 句') && afterDelete.countLine.includes('推荐组 40') && afterDelete.countLine.includes('收藏 1') && afterDelete.countLine.includes('我自己 1'), 'deleting a custom sentence updates the counts without changing favourites or slots');
+  await screenshot('ui-02-quotes-custom-deleted.png');
 
   await evaluate(`(() => { const input = document.getElementById('quotesAutoUpdate'); input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await waitNode(() => currentQuotes().autoUpdate === false, 'auto-update setting saved off');
@@ -1084,6 +1132,8 @@ async function main() {
   const mouse = (type, x, y, extra = {}) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, buttons: type === 'mousePressed' ? 1 : 0, ...extra });
   const defaultOrder = ['new-goal', 'quotes', 'timer', 'appearance', 'settings', 'undo'];
   assert(JSON.stringify(await toolbarOrder()) === JSON.stringify(defaultOrder), 'the toolbar starts in its default order');
+  const toolbarCursors = await evaluate(`Object.fromEntries([...document.querySelectorAll('.board-toolbar > .tool-btn')].map(node => [node.dataset.tool, getComputedStyle(node).cursor]))`);
+  assert(Object.values(toolbarCursors).every(cursor => cursor === 'pointer'), 'every toolbar button uses the same pointer cursor as 新建目标');
 
   // A short mouse click must still act as a click, not a drag.
   const timerBox = await toolbarBox('timer');
@@ -1104,6 +1154,7 @@ async function main() {
   await mouse('mouseMoved', settingsBox.x + 10, settingsBox.y, { buttons: 1 });
   await wait(340);
   await waitFor(`document.querySelector('.tool-btn.is-dragging')?.dataset.tool === 'settings' && !!document.querySelector('.tool-drag-placeholder')`, 'holding and drifting a little still lifts Settings');
+  assert(await evaluate(`getComputedStyle(document.querySelector('.tool-btn.is-dragging')).cursor === 'pointer'`), 'the lifted toolbar button keeps the pointer cursor while dragging');
   const dropX = timerBox.left + 3;
   const dropY = timerBox.y;
   for (const fraction of [0.25, 0.5, 0.75, 1]) {

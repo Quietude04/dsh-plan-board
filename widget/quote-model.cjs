@@ -82,7 +82,7 @@ function normalizeQuoteState(value) {
     if (!text || text.length > MAX_QUOTE_LENGTH) continue;
     const source = SOURCES.has(item.source) ? item.source : 'generated';
     ids.add(id);
-    quotes.push({ id, text, source, favorite: item.favorite === true });
+    quotes.push({ id, text, source, favorite: source === 'custom' ? false : item.favorite === true });
   }
   const state = {
     version: 2,
@@ -138,6 +138,7 @@ function pickQuote(state, id) {
 function toggleFavorite(state, id) {
   const quote = quoteById(state, id);
   if (!quote) throw new Error('这句鼓励语不存在，请刷新后再试。');
+  if (quote.source === 'custom') throw new Error('自己添加的句子可以删除，不需要收藏。');
   quote.favorite = !quote.favorite;
   return { favorite: quote.favorite, quote: publicQuote(quote), snapshot: quoteSnapshot(state) };
 }
@@ -162,10 +163,31 @@ function addCustomQuote(state, text, { now = Date.now(), id } = {}) {
   let quoteId = cleanText(id);
   if (!quoteId) quoteId = `mine-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   while (quoteById(state, quoteId)) quoteId += 'x';
-  const quote = { id: quoteId, text: cleaned, source: 'custom', favorite: true };
+  // Custom sentences live in their own group and are removed directly; they
+  // never enter the favourite group or take a favourite slot.
+  const quote = { id: quoteId, text: cleaned, source: 'custom', favorite: false };
   state.quotes.push(quote);
   state.currentId = quote.id;
   return { quote: publicQuote(quote), snapshot: quoteSnapshot(state) };
+}
+
+function removeCustomQuote(state, id) {
+  const index = state.quotes.findIndex(quote => quote.id === id);
+  if (index === -1) throw new Error('这句鼓励语不存在，请刷新后再试。');
+  const quote = state.quotes[index];
+  if (quote.source !== 'custom') throw new Error('只能删除自己添加的鼓励语。');
+  const wasCurrent = state.currentId === quote.id;
+  state.quotes.splice(index, 1);
+  if (!state.quotes.length) {
+    state.quotes = builtinQuotes();
+    state.currentId = null;
+    ensureCurrentQuote(state, () => 0);
+  } else if (wasCurrent) {
+    // Keep the visible position stable: show the sentence that took the
+    // deleted row's place, wrapping to the first row at the end.
+    state.currentId = state.quotes[index % state.quotes.length].id;
+  }
+  return { removed: publicQuote(quote), wasCurrent, snapshot: quoteSnapshot(state) };
 }
 
 function validateGeneratedQuotes(texts, existing = []) {
@@ -224,70 +246,6 @@ function refreshMeta(state) {
   };
 }
 
-// The offline default batch is generated locally when the widget starts or
-// when the user asks for a new batch without DSH. The fragments are combined
-// randomly, and the language mix is allowed to vary without letting one
-// language disappear.
-const DEFAULT_ZH_A = [
-  '慢慢来', '先把第一步迈出去', '今天只做眼前这一件事', '不用一下子做到完美',
-  '允许自己休息片刻', '把大目标拆成小步', '哪怕今天只前进一点', '别急着和别人比较',
-  '完成一点点', '给今天留一点耐心', '你已经在路上了', '你不需要每次都做到最好',
-  '先完成，再慢慢变好', '把注意力放回当下', '做错一次也没关系', '每一次重新开始',
-];
-const DEFAULT_ZH_B = [
-  '就已经在向前走', '也值得为自己高兴', '比停在原地更接近答案', '时间会看见你的坚持',
-  '不必把每一步都走得很满', '路会越走越清楚', '你仍有自己的节奏', '小进步也会慢慢发光',
-  '别让担心抢走今天', '继续做手边的小事就好', '也可以停下来歇一会儿', '明天依然可以再试一次',
-  '你比想象中更有力量', '答案会在行动里出现', '这就已经很好', '更要在心里为自己鼓个掌',
-];
-const DEFAULT_EN_A = [
-  'Take it one step at a time', 'Start with the next small thing', 'You do not need to feel ready',
-  'Give today your full attention', 'Let yourself rest when you need to', 'Break the big goal into smaller steps',
-  'Even a little progress counts', 'Do not rush to compare yourself with others', 'Finish one small thing first',
-  'Be patient with how today unfolds', 'You are already on your way', 'You are allowed to move slowly',
-  'Do the next right thing', 'Come back to this moment', 'It is okay to try again',
-  'Begin again with a kinder heart',
-];
-const DEFAULT_EN_B = [
-  'and let progress happen quietly', 'because small steps still move you forward', 'and trust your own pace',
-  'for your effort deserves to be noticed', 'and give yourself room to breathe', 'one gentle step at a time',
-  'and the path will become clearer', 'because today does not have to be perfect', 'and remember how far you have come',
-  'that is already something to be proud of', 'and keep going at your own speed',
-  'knowing that trying again is its own courage', 'and let the answers come through action',
-  'because your best looks different every day', 'and be kind to yourself along the way',
-  'and let this small step be enough for now',
-];
-
-function shuffledCopy(items, random) {
-  const copy = [...items];
-  for (let index = copy.length - 1; index > 0; index -= 1) {
-    const roll = Math.min(Math.max(Number(random()) || 0, 0), 0.999999);
-    const swap = Math.floor(roll * (index + 1));
-    [copy[index], copy[swap]] = [copy[swap], copy[index]];
-  }
-  return copy;
-}
-
-/** Generate a fresh offline batch of 40 sentences without repeating preserved ones. */
-function generateDefaultQuotes({ random = Math.random, preserved = [], count = GENERATED_COUNT } = {}) {
-  const blocked = new Set(preserved
-    .map(item => (typeof item === 'string' ? item : item && item.text))
-    .map(textKey)
-    .filter(Boolean));
-  const zhCombos = [];
-  for (const first of DEFAULT_ZH_A) for (const second of DEFAULT_ZH_B) zhCombos.push(`${first}，${second}。`);
-  const enCombos = [];
-  for (const first of DEFAULT_EN_A) for (const second of DEFAULT_EN_B) enCombos.push(`${first}, ${second}.`);
-  const zhPool = shuffledCopy(zhCombos, random).filter(text => !blocked.has(textKey(text)));
-  const enPool = shuffledCopy(enCombos, random).filter(text => !blocked.has(textKey(text)));
-  const roll = Math.min(Math.max(Number(random()) || 0, 0), 0.999999);
-  const zhCount = Math.min(Math.max(Math.round(count * 0.35), Math.floor(roll * (count * 0.3 + 1)) + Math.round(count * 0.35)), count - Math.round(count * 0.35));
-  const enCount = count - zhCount;
-  if (zhPool.length < zhCount || enPool.length < enCount) throw new Error('离线鼓励语库存不足，请先收藏一些喜欢的句子再试。');
-  const chosen = [...zhPool.slice(0, zhCount), ...enPool.slice(0, enCount)];
-  return validateGeneratedQuotes(shuffledCopy(chosen, random), preserved);
-}
-
 module.exports = {
   BUILTIN_SOURCE,
   GENERATED_COUNT,
@@ -307,8 +265,8 @@ module.exports = {
   setAutoUpdate,
   validateText,
   addCustomQuote,
+  removeCustomQuote,
   validateGeneratedQuotes,
   applyGeneratedQuotes,
-  generateDefaultQuotes,
   refreshMeta,
 };

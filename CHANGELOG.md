@@ -2,6 +2,19 @@
 
 All notable changes to **dsh-rising** (日行) are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.8.1 - 2026-12-22
+
+### Changed
+
+- **Encouragement refresh is online-only**: while DSH is disconnected, the widget keeps the last saved encouragement list and current sentence at startup and when **换一批** is pressed. It no longer recombines a local batch of fragments offline; the button explains that the saved sentences were kept and that DSH is needed to update them.
+- Clicking the encouraging sentence on the summary row cycles to the next saved sentence without opening the encouragement panel; the toolbar **加油** button remains the way to open the picker.
+- **Custom sentences use Delete instead of Favourite**: sentences added through **我自己** are placed in their own group with no favourite control; their heart is replaced by a delete (trash) button on both the list row and the current-sentence card. Deleting removes only that custom sentence and keeps the last saved recommendation list, favourites, and other custom sentences intact. The add button is now **添加**.
+- **Consistent toolbar cursor**: every button on the **New goal** toolbar — including Cheer, Timer, Appearance, Settings, Undo, pressed, dragging, and disabled states — now uses the same default pointer cursor as **New goal**. The grab and grabbing hand cursors are removed.
+
+### Tests
+
+- 62 Node unit tests, syntax checks and the isolated widget UI check. The obsolete offline-fragment generator and its unit test were removed; UI coverage confirms that clicking the summary sentence cycles to the next saved sentence without opening the picker, pressing **换一批** while disconnected leaves `quotes.json`, the visible current sentence and the mounted dialog unchanged while showing the explanatory message, custom sentences show only a delete control and can be removed in place, and every toolbar button uses the default pointer cursor.
+
 ## 0.8.0 - 2026-12-22
 
 ### Changed

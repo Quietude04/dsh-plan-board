@@ -271,24 +271,6 @@ if (!gotLock) {
     sendToAll('quotes:changed', quoteView());
   }
 
-  function applyOfflineQuoteBatch(reason = 'startup', message = '已换了一批新的鼓励语。') {
-    const preserved = quoteData.quotes.filter(quote => quote.source === 'custom' || quote.favorite === true);
-    const texts = quoteModel.generateDefaultQuotes({ preserved, random: Math.random });
-    const seed = `offline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const result = quoteModel.applyGeneratedQuotes(quoteData, texts, { idSeed: seed });
-    saveQuoteFile();
-    quoteJob = {
-      status: 'done',
-      reason,
-      requestId: null,
-      startedAt: new Date().toISOString(),
-      startedAtMs: Date.now(),
-      message,
-    };
-    log(`quotes offline batch current=${quoteData.currentId} generated=${result.generatedCount} preserved=${result.preservedCount} reason=${reason}`);
-    return result;
-  }
-
   function startQuoteRequest(reason = 'manual') {
     if (!widgetBoot || (quoteJob && quoteJob.status === 'pending')) return false;
     const id = randomUUID();
@@ -1392,6 +1374,16 @@ if (!gotLock) {
       return { ok: false, error: error && error.message ? error.message : '保存自己的鼓励语失败。' };
     }
   });
+  ipcMain.handle('quotes:custom-remove', (_event, id) => {
+    try {
+      const result = quoteModel.removeCustomQuote(quoteData, String(id || ''));
+      saveQuoteFile();
+      broadcastQuotes();
+      return { ok: true, removed: result.removed, wasCurrent: result.wasCurrent, snapshot: quoteView() };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : '删除自己的鼓励语失败。' };
+    }
+  });
   ipcMain.handle('quotes:refresh', () => {
     try {
       if (quoteJob && quoteJob.status === 'pending') {
@@ -1404,9 +1396,8 @@ if (!gotLock) {
         }
         return { ok: true, pending: true, snapshot: quoteView() };
       }
-      const result = applyOfflineQuoteBatch('manual', '未连接 DSH：已在本机离线生成 40 句新的鼓励语。');
-      broadcastQuotes();
-      return { ok: true, offline: true, snapshot: quoteView(), generatedCount: result.generatedCount, preservedCount: result.preservedCount };
+      log('quotes refresh requested offline: keeping saved quotes');
+      return { ok: false, offline: true, error: '未连接 DSH，已保留当前鼓励语；连接后再换一批。', snapshot: quoteView() };
     } catch (error) {
       return { ok: false, error: error && error.message ? error.message : '换一批失败，请稍后再试。', snapshot: quoteView() };
     }
@@ -1550,11 +1541,11 @@ if (!gotLock) {
     const startupBridge = readPlanForRenderer().bridge;
     const dshStarted = Date.parse(startupBridge?.startedAt || '');
     if (startupBridge?.connected && Number.isFinite(dshStarted) && dshStarted < widgetBoot.startedAtMs) {
-      // DSH is already up: let its startup check request the DSH batch instead
-      // of replacing the list twice in quick succession.
+      // DSH is already up: its startup check requests the DSH batch.
       log('quote startup refresh deferred to running DSH');
     } else {
-      applyOfflineQuoteBatch('startup', '未连接 DSH：已在本机离线生成 40 句新的鼓励语。');
+      // Without a running DSH there is no new batch: keep the saved list and current sentence.
+      log('quote startup refresh skipped: DSH not running; keeping saved quotes');
     }
     Menu.setApplicationMenu(null);
     const startInBall = settings.ballMode === true;

@@ -2891,7 +2891,7 @@ body.is-ball-mode .ball-root {
   background: var(--surface);
   border-color: var(--accent-line);
   border-radius: 8px;
-  cursor: grabbing;
+  cursor: pointer;
   opacity: 0.96;
   box-shadow: 0 10px 24px color-mix(in srgb, #1d2a22 24%, transparent);
   transition: none;
@@ -3116,6 +3116,12 @@ body.is-ball-mode .ball-root {
   background: color-mix(in srgb, #f6bfd0 24%, transparent);
 }
 
+.quote-fav.is-delete:hover,
+.quotes-current .is-delete:hover {
+  color: #9f4d48;
+  background: color-mix(in srgb, #e9a196 24%, transparent);
+}
+
 .quote-heart {
   width: 15px;
   height: 15px;
@@ -3125,6 +3131,22 @@ body.is-ball-mode .ball-root {
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: none;
+}
+
+.quote-delete {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.quote-fav.is-delete,
+.quotes-current .is-delete {
+  color: #8c5a52;
 }
 
 .quote-item.is-favorite .quote-fav,
@@ -3141,7 +3163,7 @@ body.is-ball-mode .ball-root {
 /* The undo button can be dragged even when there is nothing to undo yet. It
    keeps its dimmed state, and clicking it only explains that the stack is empty. */
 .board-toolbar .tool-btn[data-tool]:not([data-tool="new-goal"]) {
-  cursor: grab;
+  cursor: pointer;
 }
 
 .tool-btn.is-disabled {

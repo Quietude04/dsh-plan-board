@@ -29,7 +29,6 @@ function writeFavourites(root) {
   const state = quoteModel.emptyQuoteState();
   for (const id of ['zh-01', 'zh-02', 'en-01', 'en-02', 'en-03']) quoteModel.toggleFavorite(state, id);
   quoteModel.addCustomQuote(state, '这句话属于我自己。', { id: 'mine-1' });
-  quoteModel.toggleFavorite(state, 'mine-1');
   writeFileSync(join(root, 'quotes.json'), JSON.stringify(state), 'utf8');
 }
 
