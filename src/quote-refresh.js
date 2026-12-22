@@ -153,7 +153,6 @@ export async function generateQuoteBatch({
     if (signal?.aborted) throw new Error('生成已取消。');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref?.();
     const forwardAbort = () => controller.abort();
     signal?.addEventListener('abort', forwardAbort, { once: true });
     try {

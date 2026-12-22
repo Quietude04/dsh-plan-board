@@ -170,7 +170,7 @@ node tools\ui-check.mjs
 
 ## 版本管理
 
-仓库使用语义化版本和 `vX.Y.Z` 标签，每个版本的变化记录在 [CHANGELOG.md](CHANGELOG.md)。当前发布版本为 `0.8.2`（上一发布版本为 `0.8.1`）。`main` 分支保持可运行，发布前需通过单元测试与 `npm run check`，GitHub Actions 会在 Windows runner 上再次执行这些检查。
+仓库使用语义化版本和 `vX.Y.Z` 标签，每个版本的变化记录在 [CHANGELOG.md](CHANGELOG.md)。当前发布版本为 `0.8.3`（上一发布版本为 `0.8.2`）。`main` 分支保持可运行，发布前需通过单元测试与 `npm run check`，GitHub Actions 会在 Windows runner 上再次执行这些检查。
 
 发现问题欢迎提交 Issue；贡献代码前请先开 Issue 讨论范围，并在 PR 中说明测试结果。
 

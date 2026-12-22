@@ -1,6 +1,6 @@
 {
   "name": "dsh-rising",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "type": "module",
   "description": "DSH 日行：从主规划对话整理目标、步骤与下一步，并显示在可独立运行的桌面置顶挂件中。",
   "author": "Quietude04",

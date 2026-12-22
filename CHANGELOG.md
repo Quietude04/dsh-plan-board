@@ -2,6 +2,12 @@
 
 All notable changes to **dsh-rising** (日行) are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.8.3 - 2026-12-22
+
+### Fixed
+
+- **Background quote timeout now fires reliably.** The per-attempt timeout timer is no longer unref'd while a model stream is pending, so a request cannot be cancelled by a prematurely empty event loop on Node 22 / Windows. The timer is still cleared in `finally` after every attempt. This also removes the four cancelled quote-generation tests in the Windows CI run and keeps the v0.8.2 behavior unchanged.
+
 ## 0.8.2 - 2026-12-22
 
 ### Changed

@@ -170,7 +170,7 @@ node tools\ui-check.mjs
 
 ## Versioning
 
-The repository follows semantic versioning with `vX.Y.Z` tags; changes for each release are recorded in [CHANGELOG.md](CHANGELOG.md). The current release is **0.8.2** (the previous release is `0.8.1`). The `main` branch stays runnable; a release must pass the unit tests and `npm run check`, and GitHub Actions repeats these checks on a Windows runner.
+The repository follows semantic versioning with `vX.Y.Z` tags; changes for each release are recorded in [CHANGELOG.md](CHANGELOG.md). The current release is **0.8.3** (the previous release is `0.8.2`). The `main` branch stays runnable; a release must pass the unit tests and `npm run check`, and GitHub Actions repeats these checks on a Windows runner.
 
 Found a problem? Open an Issue. Before contributing code, please open an Issue to discuss the scope, and describe your test results in the pull request.
 
