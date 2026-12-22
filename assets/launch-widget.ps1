@@ -23,7 +23,7 @@ function Quote-Arg([string]$value) {
 if ($Bootstrap) {
     # This branch is the short-lived process started by WmiPrvSE. It sets the
     # environment for the widget, starts it, and exits without waiting for it.
-    $logDir = if ($DataRoot) { $DataRoot } else { Join-Path $env:USERPROFILE '.dsh\storages\dsh-plan-board' }
+    $logDir = if ($DataRoot) { $DataRoot } else { Join-Path $env:USERPROFILE '.dsh\storages\dsh-rising' }
     $launchLog = Join-Path $logDir 'widget-launch.log'
     try {
         [System.IO.Directory]::CreateDirectory($logDir) | Out-Null

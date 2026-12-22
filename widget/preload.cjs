@@ -32,6 +32,9 @@ contextBridge.exposeInMainWorld('planBoard', {
     pick: id => ipcRenderer.invoke('quotes:pick', id),
     favorite: id => ipcRenderer.invoke('quotes:favorite', id),
     setAutoUpdate: enabled => ipcRenderer.invoke('quotes:auto-update', enabled),
+    refresh: () => ipcRenderer.invoke('quotes:refresh'),
+    addCustom: text => ipcRenderer.invoke('quotes:custom-add', text),
+    onChanged: callback => subscribe('quotes:changed', callback),
   },
   window: {
     state: () => ipcRenderer.invoke('window:state'),

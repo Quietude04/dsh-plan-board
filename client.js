@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-plan-board',
+  id: 'dsh-rising',
   factory: require => {
     const React = require('react');
     const h = React.createElement;
@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     };
 
     async function request(path, body) {
-      const response = await fetch('/api/plugins/dsh-plan-board' + path, {
+      const response = await fetch('/api/plugins/dsh-rising' + path, {
         method: body === undefined ? 'GET' : 'POST',
         credentials: 'same-origin',
         ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
@@ -278,8 +278,8 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-plan-board' }, Page));
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-plan-board', order: 46, label: '日行' }, NavIcon));
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-rising' }, Page));
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-rising', order: 46, label: '日行' }, NavIcon));
       },
     };
   },

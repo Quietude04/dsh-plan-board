@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, ipcMain, nativeTheme, screen, shell, Notificat
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const timerModel = require('./timer-model.cjs');
 const quoteModel = require('./quote-model.cjs');
@@ -15,7 +16,7 @@ function argument(name, fallback = '') {
 
 // Desktop shortcuts pass --data-root. Running PlanBoard.exe directly uses the
 // app-owned default as well, so the board never depends on DSH being installed.
-const DEFAULT_ROOT = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'DSH PlanBoard', 'data');
+const DEFAULT_ROOT = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'DSH Rising', 'data');
 const DATA_ROOT = argument('--data-root', process.env.DSH_PLAN_BOARD_DATA_ROOT || DEFAULT_ROOT);
 const SMOKE_DIR = argument('--smoke-dir', process.env.DSH_PLAN_BOARD_SMOKE_DIR || '');
 const PLAN_FILE = path.join(DATA_ROOT, 'plan.json');
@@ -23,6 +24,10 @@ const STATE_FILE = path.join(DATA_ROOT, 'widget-state.json');
 const BRIDGE_FILE = path.join(DATA_ROOT, 'bridge.json');
 const TIMER_FILE = path.join(DATA_ROOT, 'timer.json');
 const QUOTES_FILE = path.join(DATA_ROOT, 'quotes.json');
+const BOOT_FILE = path.join(DATA_ROOT, 'widget-boot.json');
+const QUOTE_REQUEST_FILE = path.join(DATA_ROOT, 'quote-request.json');
+const QUOTE_RESPONSE_FILE = path.join(DATA_ROOT, 'quote-response.json');
+const QUOTE_REFRESH_TIMEOUT_MS = 120000;
 const PID_FILE = path.join(DATA_ROOT, 'widget.pid');
 const LOG_FILE = path.join(DATA_ROOT, 'widget.log');
 const SCRIPT_DIR = __dirname;
@@ -88,6 +93,9 @@ if (!gotLock) {
   let timerTicker = null;
   let timerData = timerModel.emptyTimerData();
   let quoteData = quoteModel.emptyQuoteState();
+  let widgetBoot = null;
+  let quoteJob = null;
+  let autoQuoteChecked = false;
   let missedTimerRecord = null;
   let lastRaw = null;
   let lastError = null;
@@ -189,9 +197,176 @@ if (!gotLock) {
     } catch { /* first run or unreadable file: start with a fresh pick */ }
     const previous = raw && typeof raw === 'object' ? raw.currentId : null;
     quoteData = quoteModel.normalizeQuoteState(raw);
-    const hadCurrent = Boolean(quoteModel.quoteById(quoteData.currentId));
+    const hadCurrent = Boolean(quoteModel.quoteById(quoteData, quoteData.currentId));
     quoteModel.ensureCurrentQuote(quoteData);
     if (!raw || !hadCurrent || quoteData.currentId !== previous) saveQuoteFile();
+  }
+
+  function readJsonSafe(file) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+    catch { return null; }
+  }
+
+  function writeJsonAtomic(file, value) {
+    ensureDir();
+    const tmp = `${file}.${process.pid}.tmp`;
+    const text = JSON.stringify(value, null, 2) + '\n';
+    fs.writeFileSync(tmp, text, 'utf8');
+    try { fs.renameSync(tmp, file); }
+    catch {
+      try { fs.writeFileSync(file, text, 'utf8'); }
+      finally { try { fs.unlinkSync(tmp); } catch { /* already moved or absent */ } }
+    }
+  }
+
+  function unlinkMatching(file, field, id) {
+    try {
+      const current = readJsonSafe(file);
+      if (current && current[field] === id) fs.unlinkSync(file);
+    } catch { /* already gone */ }
+  }
+
+  function beginWidgetBoot() {
+    const startedAtMs = Date.now();
+    widgetBoot = {
+      version: 1,
+      bootId: randomUUID(),
+      pid: process.pid,
+      startedAtMs,
+      startedAt: new Date(startedAtMs).toISOString(),
+    };
+    writeJsonAtomic(BOOT_FILE, widgetBoot);
+    // Requests from a previous process are stale; each boot gets a new id.
+    for (const file of [QUOTE_REQUEST_FILE, QUOTE_RESPONSE_FILE]) {
+      try { fs.unlinkSync(file); } catch { /* absent */ }
+    }
+    log(`widget boot id=${widgetBoot.bootId} startedAt=${widgetBoot.startedAt}`);
+  }
+
+  function removeBootFile() {
+    try {
+      const current = readJsonSafe(BOOT_FILE);
+      if (current && widgetBoot && current.bootId === widgetBoot.bootId) fs.unlinkSync(BOOT_FILE);
+    } catch { /* already gone */ }
+  }
+
+  function quoteRefreshInfo() {
+    if (!quoteJob) return { status: 'idle', reason: null, startedAt: null, message: '' };
+    return {
+      status: quoteJob.status,
+      reason: quoteJob.reason || null,
+      startedAt: quoteJob.startedAt || null,
+      message: quoteJob.message || '',
+    };
+  }
+
+  function quoteView() {
+    const snapshot = quoteModel.quoteSnapshot(quoteData);
+    snapshot.meta = quoteModel.refreshMeta(quoteData);
+    snapshot.refresh = quoteRefreshInfo();
+    return snapshot;
+  }
+
+  function broadcastQuotes() {
+    sendToAll('quotes:changed', quoteView());
+  }
+
+  function applyOfflineQuoteBatch(reason = 'startup', message = '已换了一批新的鼓励语。') {
+    const preserved = quoteData.quotes.filter(quote => quote.source === 'custom' || quote.favorite === true);
+    const texts = quoteModel.generateDefaultQuotes({ preserved, random: Math.random });
+    const seed = `offline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const result = quoteModel.applyGeneratedQuotes(quoteData, texts, { idSeed: seed });
+    saveQuoteFile();
+    quoteJob = {
+      status: 'done',
+      reason,
+      requestId: null,
+      startedAt: new Date().toISOString(),
+      startedAtMs: Date.now(),
+      message,
+    };
+    log(`quotes offline batch current=${quoteData.currentId} generated=${result.generatedCount} preserved=${result.preservedCount} reason=${reason}`);
+    return result;
+  }
+
+  function startQuoteRequest(reason = 'manual') {
+    if (!widgetBoot || (quoteJob && quoteJob.status === 'pending')) return false;
+    const id = randomUUID();
+    const request = {
+      version: 1,
+      id,
+      reason: reason === 'startup' ? 'startup' : 'manual',
+      requestedAt: new Date().toISOString(),
+      requesterPid: process.pid,
+      requesterBootId: widgetBoot.bootId,
+    };
+    try { fs.unlinkSync(QUOTE_RESPONSE_FILE); } catch { /* absent */ }
+    writeJsonAtomic(QUOTE_REQUEST_FILE, request);
+    quoteJob = {
+      status: 'pending',
+      reason: request.reason,
+      requestId: id,
+      startedAt: request.requestedAt,
+      startedAtMs: Date.now(),
+      message: '正在请 DSH 生成 40 句新的鼓励语…',
+    };
+    log(`quote refresh requested id=${id} reason=${request.reason}`);
+    broadcastQuotes();
+    return true;
+  }
+
+  function checkQuoteJob() {
+    if (!quoteJob || quoteJob.status !== 'pending') return false;
+    const job = quoteJob;
+    const response = readJsonSafe(QUOTE_RESPONSE_FILE);
+    if (response && response.requestId === job.requestId && (response.status === 'done' || response.status === 'error')) {
+      if (response.status === 'done') {
+        try {
+          const result = quoteModel.applyGeneratedQuotes(quoteData, response.quotes, { idSeed: `dsh-${Date.now().toString(36)}` });
+          saveQuoteFile();
+          quoteJob = { ...job, status: 'done', message: '已更新 40 句新的鼓励语。' };
+          log(`quote refresh applied id=${job.requestId} current=${quoteData.currentId} generated=${result.generatedCount} preserved=${result.preservedCount}`);
+        } catch (error) {
+          quoteJob = { ...job, status: 'error', message: '主对话送来的鼓励语没有通过校验，请再点一次换一批。' };
+          log(`quote refresh rejected id=${job.requestId}: ${error.message}`);
+        }
+      } else {
+        quoteJob = { ...job, status: 'error', message: response.message || '主对话没能生成新鼓励语，请稍后再试。' };
+        log(`quote refresh error id=${job.requestId}: ${response.message || 'unknown'}`);
+      }
+      unlinkMatching(QUOTE_REQUEST_FILE, 'id', job.requestId);
+      unlinkMatching(QUOTE_RESPONSE_FILE, 'requestId', job.requestId);
+      broadcastQuotes();
+      return true;
+    }
+    if (Date.now() - job.startedAtMs > QUOTE_REFRESH_TIMEOUT_MS) {
+      quoteJob = { ...job, status: 'timeout', message: '等了一会儿没有收到新鼓励语，已保留原来的句子。' };
+      unlinkMatching(QUOTE_REQUEST_FILE, 'id', job.requestId);
+      log(`quote refresh timeout id=${job.requestId}`);
+      broadcastQuotes();
+      return true;
+    }
+    return false;
+  }
+
+  function maybeAutoRefreshQuotes(payload) {
+    if (autoQuoteChecked || !widgetBoot) return;
+    const bridgeState = payload && payload.bridge;
+    if (!bridgeState || !bridgeState.connected) return;
+    if (quoteData.autoUpdate === false) {
+      autoQuoteChecked = true;
+      log('quote auto refresh skipped: disabled by preference');
+      return;
+    }
+    const dshStarted = Date.parse(bridgeState.startedAt || '');
+    if (!Number.isFinite(dshStarted)) return;
+    autoQuoteChecked = true;
+    if (dshStarted < widgetBoot.startedAtMs) {
+      log(`quote auto refresh: DSH started before widget boot=${widgetBoot.bootId}`);
+      startQuoteRequest('startup');
+    } else {
+      log('quote auto refresh skipped: widget started before DSH; manual refresh only');
+    }
   }
 
   function initialBounds() {
@@ -239,6 +414,8 @@ if (!gotLock) {
       const heartbeatMs = Date.parse(raw.heartbeatAt || '');
       bridge = {
         connected: Number.isFinite(heartbeatMs) && Date.now() - heartbeatMs < 45000,
+        startedAt: raw.startedAt || null,
+        sessionId: raw.sessionId || null,
         heartbeatAt: raw.heartbeatAt || null,
         lastCheckAt: raw.lastCheckAt || null,
         lastCheckOk: raw.lastCheckOk !== false,
@@ -260,7 +437,9 @@ if (!gotLock) {
 
   function pollPlan(force = false) {
     if (!win || win.isDestroyed()) return;
+    checkQuoteJob();
     const payload = readPlanForRenderer();
+    maybeAutoRefreshQuotes(payload);
     const snapshot = readPlan();
     const bridge = payload.bridge;
     const signature = JSON.stringify(bridge ? [
@@ -1063,6 +1242,8 @@ if (!gotLock) {
     if (themeTimer) clearInterval(themeTimer);
     if (cleanupTimer) clearInterval(cleanupTimer);
     if (settings) persistSettings();
+    if (quoteJob && quoteJob.status === 'pending') unlinkMatching(QUOTE_REQUEST_FILE, 'id', quoteJob.requestId);
+    removeBootFile();
     try {
       if (Number(fs.readFileSync(PID_FILE, 'utf8')) === process.pid) fs.unlinkSync(PID_FILE);
     } catch { /* nothing to clean */ }
@@ -1086,9 +1267,12 @@ if (!gotLock) {
     try {
       const store = await planStore();
       await store.mutateUi(String(action || ''), args && typeof args === 'object' ? args : {});
-      const snapshot = readPlanForRenderer();
-      sendToAll('plan:update', snapshot);
-      return { ok: true, snapshot };
+      // Push this write immediately and update the poll cache in the same step.
+      // Without that, the next 500 ms poll sees the new file as an unseen change
+      // and re-renders the whole board a second time, which can swallow clicks
+      // or interrupt a toolbar press that is still being held.
+      pollPlan(true);
+      return { ok: true, snapshot: readPlanForRenderer() };
     } catch (error) {
       return { ok: false, error: error && error.message ? error.message : '保存失败，请重试。', snapshot: readPlanForRenderer() };
     }
@@ -1097,9 +1281,8 @@ if (!gotLock) {
     try {
       const store = await planStore();
       await store.undo('ui');
-      const snapshot = readPlanForRenderer();
-      sendToAll('plan:update', snapshot);
-      return { ok: true, snapshot };
+      pollPlan(true);
+      return { ok: true, snapshot: readPlanForRenderer() };
     } catch (error) {
       return { ok: false, error: error && error.message ? error.message : '没有可以撤销的操作。', snapshot: readPlanForRenderer() };
     }
@@ -1162,12 +1345,13 @@ if (!gotLock) {
       return { ok: true, removedCount: result.removedCount, snapshot: timerView() };
     } catch (error) { return timerFailure(error); }
   });
-  ipcMain.handle('quotes:get', () => quoteModel.quoteSnapshot(quoteData));
+  ipcMain.handle('quotes:get', () => quoteView());
   ipcMain.handle('quotes:next', (_event, reason) => {
     try {
       const result = quoteModel.nextQuote(quoteData, reason === 'reconnect' ? 'reconnect' : 'manual');
       if (result.changed) saveQuoteFile();
-      return { ok: true, changed: result.changed, snapshot: result.snapshot };
+      broadcastQuotes();
+      return { ok: true, changed: result.changed, snapshot: quoteView() };
     } catch (error) {
       return { ok: false, error: error && error.message ? error.message : '切换鼓励语失败。' };
     }
@@ -1176,7 +1360,8 @@ if (!gotLock) {
     try {
       const result = quoteModel.pickQuote(quoteData, String(id || ''));
       if (result.changed) saveQuoteFile();
-      return { ok: true, changed: result.changed, snapshot: result.snapshot };
+      broadcastQuotes();
+      return { ok: true, changed: result.changed, snapshot: quoteView() };
     } catch (error) {
       return { ok: false, error: error && error.message ? error.message : '选择鼓励语失败。' };
     }
@@ -1185,7 +1370,8 @@ if (!gotLock) {
     try {
       const result = quoteModel.toggleFavorite(quoteData, String(id || ''));
       saveQuoteFile();
-      return { ok: true, favorite: result.favorite, snapshot: result.snapshot };
+      broadcastQuotes();
+      return { ok: true, favorite: result.favorite, quote: result.quote, snapshot: quoteView() };
     } catch (error) {
       return { ok: false, error: error && error.message ? error.message : '收藏鼓励语失败。' };
     }
@@ -1193,7 +1379,37 @@ if (!gotLock) {
   ipcMain.handle('quotes:auto-update', (_event, enabled) => {
     const snapshot = quoteModel.setAutoUpdate(quoteData, enabled === true);
     saveQuoteFile();
-    return { ok: true, snapshot };
+    broadcastQuotes();
+    return { ok: true, snapshot: quoteView() };
+  });
+  ipcMain.handle('quotes:custom-add', (_event, text) => {
+    try {
+      const result = quoteModel.addCustomQuote(quoteData, String(text || ''));
+      saveQuoteFile();
+      broadcastQuotes();
+      return { ok: true, quote: result.quote, snapshot: quoteView() };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : '保存自己的鼓励语失败。' };
+    }
+  });
+  ipcMain.handle('quotes:refresh', () => {
+    try {
+      if (quoteJob && quoteJob.status === 'pending') {
+        return { ok: false, error: quoteJob.message || '正在换一批，请稍等。', snapshot: quoteView() };
+      }
+      const payload = readPlanForRenderer();
+      if (payload.bridge && payload.bridge.connected) {
+        if (!startQuoteRequest('manual')) {
+          return { ok: false, error: '正在换一批，请稍等。', snapshot: quoteView() };
+        }
+        return { ok: true, pending: true, snapshot: quoteView() };
+      }
+      const result = applyOfflineQuoteBatch('manual', '未连接 DSH：已在本机离线生成 40 句新的鼓励语。');
+      broadcastQuotes();
+      return { ok: true, offline: true, snapshot: quoteView(), generatedCount: result.generatedCount, preservedCount: result.preservedCount };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : '换一批失败，请稍后再试。', snapshot: quoteView() };
+    }
   });
   ipcMain.handle('cache:clear', async (_event, options) => {
     const choice = options && typeof options === 'object' ? options : {};
@@ -1213,8 +1429,8 @@ if (!gotLock) {
         const result = await store.clearCache({ undoStack: choice.undoStack === true, history: choice.history === true });
         removed.undoStack = result.removed.undoStack;
         removed.history = result.removed.history;
+        pollPlan(true);
         snapshot = readPlanForRenderer();
-        sendToAll('plan:update', snapshot);
       } catch (error) { errors.push(`规划缓存：${error && error.message || '清除失败。'}`); }
     }
     if (choice.logs === true) {
@@ -1327,9 +1543,19 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     ensureDir();
+    beginWidgetBoot();
     settings = loadSettings();
     loadTimerFile();
     loadQuoteFile();
+    const startupBridge = readPlanForRenderer().bridge;
+    const dshStarted = Date.parse(startupBridge?.startedAt || '');
+    if (startupBridge?.connected && Number.isFinite(dshStarted) && dshStarted < widgetBoot.startedAtMs) {
+      // DSH is already up: let its startup check request the DSH batch instead
+      // of replacing the list twice in quick succession.
+      log('quote startup refresh deferred to running DSH');
+    } else {
+      applyOfflineQuoteBatch('startup', '未连接 DSH：已在本机离线生成 40 句新的鼓励语。');
+    }
     Menu.setApplicationMenu(null);
     const startInBall = settings.ballMode === true;
     settings.ballMode = false;

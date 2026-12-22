@@ -1,16 +1,16 @@
 {
-  "name": "dsh-plan-board",
-  "version": "0.7.0",
+  "name": "dsh-rising",
+  "version": "0.8.0",
   "type": "module",
   "description": "DSH 日行：从主规划对话整理目标、步骤与下一步，并显示在可独立运行的桌面置顶挂件中。",
   "author": "Quietude04",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Quietude04/dsh-plan-board.git"
+    "url": "https://github.com/Quietude04/dsh-rising.git"
   },
-  "homepage": "https://github.com/Quietude04/dsh-plan-board#readme",
+  "homepage": "https://github.com/Quietude04/dsh-rising#readme",
   "bugs": {
-    "url": "https://github.com/Quietude04/dsh-plan-board/issues"
+    "url": "https://github.com/Quietude04/dsh-rising/issues"
   },
   "exports": {
     ".": "./src/index.js",
@@ -44,7 +44,7 @@
     }
   },
   "pluginPage": {
-    "name": "dsh-plan-board",
+    "name": "dsh-rising",
     "title": "日行"
   },
   "engines": {
@@ -52,7 +52,7 @@
   },
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "check": "node --check src/index.js && node --check src/paths.js && node --check src/store.js && node --check src/view.js && node --check src/widget-manager.js && node --check widget/main.cjs && node --check widget/preload.cjs && node --check widget/timer-model.cjs && node --check widget/dock-policy.cjs && node --check widget/quote-model.cjs && node --check widget/renderer.js && node --check client.js"
+    "check": "node --check src/index.js && node --check src/paths.js && node --check src/store.js && node --check src/view.js && node --check src/quote-refresh.js && node --check src/widget-manager.js && node --check widget/main.cjs && node --check widget/preload.cjs && node --check widget/timer-model.cjs && node --check widget/dock-policy.cjs && node --check widget/quote-model.cjs && node --check widget/renderer.js && node --check client.js"
   },
   "license": "MIT",
   "keywords": [

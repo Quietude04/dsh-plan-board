@@ -393,22 +393,45 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     return currentQuote()?.text || '慢慢来，比较快。';
   }
   function isFavoriteQuote(id) {
-    return Array.isArray(state.quotes?.favoriteIds) && state.quotes.favoriteIds.includes(id);
+    return quoteList().some(item => item.id === id && item.favorite === true);
   }
   function applyQuoteSnapshot(snapshot) {
     if (!snapshot || !Array.isArray(snapshot.quotes)) return;
+    const refresh = snapshot.refresh && typeof snapshot.refresh === 'object' ? {
+      status: String(snapshot.refresh.status || 'idle'),
+      reason: snapshot.refresh.reason || null,
+      startedAt: snapshot.refresh.startedAt || null,
+      message: String(snapshot.refresh.message || ''),
+    } : { status: 'idle', reason: null, startedAt: null, message: '' };
     state.quotes = {
-      version: 1,
+      version: 2,
       autoUpdate: snapshot.autoUpdate !== false,
-      currentId: snapshot.currentId,
-      favoriteIds: [...new Set(Array.isArray(snapshot.favoriteIds) ? snapshot.favoriteIds : [])],
-      quotes: snapshot.quotes.map(item => ({ id: item.id, lang: item.lang === 'en' ? 'en' : 'zh', text: String(item.text || '') })),
+      currentId: String(snapshot.currentId || ''),
+      meta: snapshot.meta && typeof snapshot.meta === 'object' ? { ...snapshot.meta } : null,
+      refresh,
+      quotes: snapshot.quotes.map(item => ({
+        id: String(item.id || ''),
+        lang: item.lang === 'en' ? 'en' : 'zh',
+        text: String(item.text || ''),
+        source: item.source === 'custom' ? 'custom' : item.source === 'generated' ? 'generated' : 'builtin',
+        favorite: item.favorite === true,
+      })).filter(item => item.id),
+    };
+  }
+  function quoteGroups() {
+    const list = quoteList();
+    return {
+      recommended: list.filter(item => item.source !== 'custom' && item.favorite !== true),
+      favorite: list.filter(item => item.source !== 'custom' && item.favorite === true),
+      mine: list.filter(item => item.source === 'custom'),
     };
   }
   function updateSummaryQuoteInPlace() {
     const track = nodes.content.querySelector('.summary-quote-track');
     if (!track) return;
-    track.textContent = currentQuoteText();
+    const nextText = currentQuoteText();
+    if (track.textContent === nextText) return;
+    track.textContent = nextText;
     startSummaryTicker();
   }
   async function advanceQuote(reason = 'manual', options = {}) {
@@ -425,6 +448,26 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
       return false;
     } finally {
       state.quoteBusy = false;
+    }
+  }
+  async function refreshQuotes() {
+    if (!bridge.quotes?.refresh || state.quoteBusy) return;
+    if (state.quotes?.refresh?.status === 'pending') return;
+    state.quoteBusy = true;
+    syncQuotesModalInPlace();
+    try {
+      const result = await bridge.quotes.refresh();
+      if (result?.snapshot) applyQuoteSnapshot(result.snapshot);
+      updateSummaryQuoteInPlace();
+      if (state.modal?.type === 'quotes') syncQuotesModalInPlace();
+      if (!result?.ok) throw new Error(result?.error || '换一批失败，请稍后再试。');
+      if (result.pending) showToast('正在请主对话生成新的 40 句鼓励语…');
+      else showToast(result.offline ? '未连接 DSH，已离线换了一批新鼓励语' : '已换了一批新鼓励语');
+    } catch (error) {
+      showToast(error?.message || '换一批失败，请稍后再试。', true);
+    } finally {
+      state.quoteBusy = false;
+      if (state.modal?.type === 'quotes') syncQuotesModalInPlace();
     }
   }
   function startSummaryTicker() {
@@ -772,7 +815,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
       if (state.connected && !wasConnected) {
         showToast('已连接上 DSH，规划已自动同步');
         renderContent();
-        if (state.hadPlanConnection && state.quotes?.autoUpdate !== false && !isFavoriteQuote(state.quotes?.currentId)) advanceQuote('reconnect', { quiet: true });
       }
       renderChrome();
       refreshConnectionBar();
@@ -786,7 +828,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     state.hadPlanConnection = true;
     if (justConnected) {
       showToast('已连接上 DSH，规划已自动同步');
-      if (wasConnectedToPlan && state.quotes?.autoUpdate !== false && !isFavoriteQuote(state.quotes?.currentId)) advanceQuote('reconnect', { quiet: true });
     }
     state.loaded = true;
     renderChrome(); renderContent();
@@ -1063,6 +1104,116 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     return body;
   }
 
+  const QUOTE_GROUPS = [['recommended', '推荐组'], ['favorite', '收藏'], ['mine', '我自己']];
+
+  function quoteCounts() {
+    const groups = quoteGroups();
+    return {
+      total: quoteList().length,
+      recommended: groups.recommended.length,
+      favorite: groups.favorite.length,
+      mine: groups.mine.length,
+    };
+  }
+
+  function buildQuoteRow(item) {
+    const row = el('div', 'quote-item');
+    row.dataset.quoteId = item.id;
+    const text = button('quote-text', item.text);
+    const heart = button('quote-fav', '');
+    const heartIcon = icon('heart'); heartIcon.classList.add('quote-heart');
+    append(heart, heartIcon);
+    append(row, text, heart);
+    return row;
+  }
+
+  function updateQuoteRow(row, item) {
+    const favorite = item.favorite === true;
+    row.dataset.quoteSource = item.source;
+    row.classList.toggle('is-current', item.id === state.quotes.currentId);
+    row.classList.toggle('is-favorite', favorite);
+    const text = row.querySelector('.quote-text');
+    if (text) {
+      text.textContent = item.text;
+      text.dataset.action = 'quote-pick';
+      text.dataset.id = item.id;
+      text.title = '点击设为当前鼓励语';
+      if (item.lang === 'en') text.lang = 'en'; else text.removeAttribute('lang');
+    }
+    const heart = row.querySelector('.quote-fav');
+    if (heart) {
+      heart.dataset.action = 'quote-favorite';
+      heart.dataset.id = item.id;
+      heart.classList.toggle('is-favorite', favorite);
+      heart.title = favorite ? '取消收藏' : '收藏这句';
+      heart.setAttribute('aria-label', favorite ? '取消收藏这句鼓励语' : '收藏这句鼓励语');
+      heart.setAttribute('aria-pressed', String(favorite));
+    }
+  }
+
+  function quoteRefreshStatusText() {
+    const info = state.quotes?.refresh || {};
+    if (info.status === 'pending') return info.message || '正在请 DSH 生成 40 句新的鼓励语…';
+    if (info.message) return info.message;
+    return state.connected
+      ? '已连接 DSH：点「换一批」会让主对话生成 40 句全新的中英混合短句。'
+      : '未连接 DSH：点「换一批」会在本机离线生成 40 句全新的中英混合短句。';
+  }
+
+  function syncQuotesModalInPlace(body = nodes.modalRoot.querySelector('.quotes-modal')) {
+    if (!body) return;
+    const groups = quoteGroups();
+    const rowsById = new Map([...body.querySelectorAll('.quote-item')].map(row => [row.dataset.quoteId, row]));
+    const keep = new Set();
+    for (const [key, label] of QUOTE_GROUPS) {
+      const section = body.querySelector(`[data-quote-group="${key}"]`);
+      if (!section) continue;
+      const listEl = section.querySelector(`[data-quote-list="${key}"]`);
+      const items = groups[key];
+      for (const item of items) {
+        const row = rowsById.get(item.id) || buildQuoteRow(item);
+        updateQuoteRow(row, item);
+        listEl.append(row);
+        keep.add(item.id);
+      }
+      section.hidden = items.length === 0;
+      const heading = section.querySelector('.quotes-group-title');
+      if (heading) heading.textContent = `${label} · ${items.length}`;
+    }
+    for (const [id, row] of rowsById) if (!keep.has(id)) row.remove();
+
+    const current = currentQuote();
+    const currentText = body.querySelector('.quotes-current-text');
+    if (currentText) currentText.textContent = current ? current.text : '';
+    const currentFav = body.querySelector('.quote-current-fav');
+    if (currentFav) {
+      const favorite = Boolean(current && current.favorite === true);
+      currentFav.dataset.id = current ? current.id : '';
+      currentFav.classList.toggle('is-favorite', favorite);
+      currentFav.setAttribute('aria-pressed', String(favorite));
+      currentFav.title = favorite ? '取消收藏' : '收藏这句';
+      const label = currentFav.querySelector('.quote-current-label');
+      if (label) label.textContent = favorite ? '已收藏' : '收藏这句';
+    }
+    const counts = quoteCounts();
+    const countLine = body.querySelector('.quotes-count-line');
+    if (countLine) countLine.textContent = `共 ${counts.total} 句 · 推荐组 ${counts.recommended} · 收藏 ${counts.favorite} · 我自己 ${counts.mine}`;
+    const auto = body.querySelector('#quotesAutoUpdate');
+    if (auto) auto.checked = state.quotes.autoUpdate !== false;
+    const info = state.quotes?.refresh || {};
+    const pending = info.status === 'pending';
+    const refreshButton = body.querySelector('[data-action="quotes-refresh"]');
+    if (refreshButton) {
+      refreshButton.disabled = pending || state.quoteBusy;
+      refreshButton.textContent = pending ? '正在更新…' : '换一批';
+    }
+    const statusLine = body.querySelector('.quotes-refresh-status');
+    if (statusLine) {
+      statusLine.textContent = quoteRefreshStatusText();
+      statusLine.classList.toggle('is-error', info.status === 'error' || info.status === 'timeout');
+    }
+  }
+
   function buildQuotesModal() {
     const body = el('div', 'modal-body quotes-modal');
     const list = quoteList();
@@ -1070,50 +1221,51 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
       append(body, buildWarning('还没有加载到鼓励语，请稍等片刻再打开。'));
       return body;
     }
-    const current = currentQuote();
-    const currentFavorite = Boolean(current && isFavoriteQuote(current.id));
     const currentCard = el('div', 'quotes-current');
     append(currentCard, el('div', 'field-label', '当前显示的句子'));
     const currentLine = el('div', 'quotes-current-line');
-    append(currentLine, el('span', 'quotes-current-text', current ? current.text : ''));
-    const fav = button(`quote-current-fav${currentFavorite ? ' is-favorite' : ''}`, '');
-    fav.dataset.action = 'quote-favorite'; fav.dataset.id = current ? current.id : '';
-    fav.setAttribute('aria-pressed', String(currentFavorite));
-    fav.title = currentFavorite ? '取消收藏' : '收藏这句';
+    append(currentLine, el('span', 'quotes-current-text', ''));
+    const fav = button('quote-current-fav', '');
+    fav.dataset.action = 'quote-favorite'; fav.dataset.id = '';
     const bigHeart = icon('heart'); bigHeart.classList.add('quote-heart');
-    append(fav, bigHeart, el('span', '', currentFavorite ? '已收藏' : '收藏这句'));
+    append(fav, bigHeart, el('span', 'quote-current-label', '收藏这句'));
     append(currentLine, fav);
     append(currentCard, currentLine);
-    append(currentCard, el('p', 'field-hint', `共 ${list.length} 句 · 中文 ${list.filter(item => item.lang === 'zh').length} 句，英文 ${list.filter(item => item.lang === 'en').length} 句。`));
+    append(currentCard, el('p', 'quotes-count-line field-hint', ''));
     append(body, currentCard);
+
+    const refreshRow = el('div', 'quotes-refresh-row');
+    const refreshButton = el('button', 'btn btn-primary quotes-refresh-btn', '换一批');
+    refreshButton.type = 'button'; refreshButton.dataset.action = 'quotes-refresh';
+    append(refreshRow, refreshButton, el('p', 'quotes-refresh-status', ''));
+    append(body, refreshRow);
 
     const autoWrap = el('div', 'quotes-auto-wrap');
     const autoLabel = el('label', 'check-field');
     const autoInput = el('input'); autoInput.type = 'checkbox'; autoInput.id = 'quotesAutoUpdate'; autoInput.name = 'autoUpdate'; autoInput.checked = state.quotes.autoUpdate !== false;
-    append(autoLabel, autoInput, el('span', '', '连接 DSH 时自动换一句新的鼓励语'));
-    append(autoWrap, autoLabel, el('p', 'field-hint', '关闭后，连接时只更新连接状态，不自动换句；手动点击仍可切换。'));
+    append(autoLabel, autoInput, el('span', '', '连接 DSH 时自动换一批新的鼓励语'));
+    append(autoWrap, autoLabel, el('p', 'field-hint', '仅在日行比 DSH 晚启动时生效；若日行先启动、DSH 后启动，只会检测连接状态，不会自动更换。关闭后，首次连接也不会自动更换；手动点「换一批」随时可用。'));
     append(body, autoWrap);
 
-    for (const [lang, title] of [['zh', '中文句子'], ['en', 'English sentences']]) {
-      const items = list.filter(item => (item.lang === 'en' ? 'en' : 'zh') === lang);
-      if (!items.length) continue;
-      append(body, el('div', 'quotes-group-title', `${title} · ${items.length}`));
+    const customSection = el('div', 'quotes-custom');
+    append(customSection, el('div', 'field-label', '添加自己的一句'));
+    const customForm = el('form', 'quotes-custom-row'); customForm.id = 'quoteCustomForm';
+    const customInput = el('input', 'input'); customInput.id = 'quoteCustomInput'; customInput.name = 'text'; customInput.type = 'text'; customInput.maxLength = 200; customInput.placeholder = '写一句给自己的话…'; customInput.autocomplete = 'off';
+    const addButton = el('button', 'btn btn-ghost', '添加并收藏'); addButton.type = 'submit';
+    append(customForm, customInput, addButton);
+    append(customSection, customForm, el('p', 'field-hint', '新句子归入「我自己」并默认点亮爱心，不占推荐组或收藏组的名额。'));
+    append(body, customSection);
+
+    for (const [key, title] of QUOTE_GROUPS) {
+      const section = el('section', 'quotes-group');
+      section.dataset.quoteGroup = key;
+      const heading = el('div', 'quotes-group-title', title);
       const group = el('div', 'quotes-list');
-      for (const item of items) {
-        const favorite = isFavoriteQuote(item.id);
-        const row = el('div', `quote-item${item.id === state.quotes.currentId ? ' is-current' : ''}${favorite ? ' is-favorite' : ''}`);
-        const text = button('quote-text', item.text); text.dataset.action = 'quote-pick'; text.dataset.id = item.id; text.title = '点击设为当前鼓励语';
-        if (lang === 'en') text.lang = 'en';
-        const heart = button('quote-fav', '');
-        heart.dataset.action = 'quote-favorite'; heart.dataset.id = item.id;
-        heart.title = favorite ? '取消收藏' : '收藏这句'; heart.setAttribute('aria-label', favorite ? '取消收藏这句鼓励语' : '收藏这句鼓励语'); heart.setAttribute('aria-pressed', String(favorite));
-        const heartIcon = icon('heart'); heartIcon.classList.add('quote-heart');
-        append(heart, heartIcon);
-        append(row, text, heart);
-        append(group, row);
-      }
-      append(body, group);
+      group.dataset.quoteList = key;
+      append(section, heading, group);
+      append(body, section);
     }
+    syncQuotesModalInPlace(body);
     return body;
   }
 
@@ -1128,7 +1280,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     const plan = state.plan;
     const goals = plan && Array.isArray(plan.goals) ? plan.goals : [];
     if (modal.type === 'quotes') {
-      append(sheet, modalHeader('鼓励语', '点亮爱心收藏喜欢的句子；点击任意一句可以马上切换。'));
+      append(sheet, modalHeader('鼓励语', '点亮爱心只是收藏，不会刷新整个面板；点「换一批」随时更新。'));
       append(sheet, buildQuotesModal());
       return;
     }
@@ -1268,14 +1420,16 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     if (modal.type === 'completion') {
       const goal = goals.find(item => item.id === modal.goalId);
       if (!goal || goal.status !== 'active' || !allStepsDone(goal)) { state.modal = null; renderModal(); return; }
-      append(sheet, modalHeader('这些步骤都完成了', `「${goal.title}」的全部 ${goal.steps.length} 个步骤都已勾选。`));
-      const body = el('div', 'modal-body');
-      append(body, el('p', 'completion-copy', '要把这个目标移入「已完成」吗？'));
-      append(body, el('p', 'field-hint', '选「还没」后，不改步骤就不再询问；也可以随时手动标记完成。'));
-      const foot = el('div', 'modal-actions');
+      sheet.classList.add('completion-sheet');
+      append(sheet, closeButton());
+      const head = el('div', 'completion-head');
+      append(head, el('h2', 'completion-title', '这些步骤都完成了'), el('p', 'completion-note', `「${goal.title}」的全部 ${goal.steps.length} 个步骤都已勾选。`));
+      const body = el('div', 'completion-body');
+      append(body, el('p', 'completion-title', '要把这个目标移入「已完成」吗？'), el('p', 'completion-note', '选「还没」后，不改步骤就不再询问；也可以随时手动标记完成。'));
+      const foot = el('div', 'modal-actions completion-actions');
       const later = button('btn btn-ghost', '还没'); later.dataset.action = 'completion-not-yet'; later.dataset.goal = goal.id;
       const confirmDone = button('btn btn-primary', '已完成'); confirmDone.dataset.action = 'completion-confirm'; confirmDone.dataset.goal = goal.id;
-      append(foot, later, confirmDone); append(body, foot); append(sheet, body);
+      append(foot, later, confirmDone); append(sheet, head, body, foot);
       return;
     }
     if (modal.type === 'detail') {
@@ -1498,7 +1652,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
       if (action === 'goal-detail') { state.modal = { type: 'detail', goalId: goal.id, editingNoteId: null }; renderModal(); }
       else if (action === 'goal-edit') { state.modal = { type: 'goal', goalId: goal.id }; renderModal(); }
       else if (action === 'goal-delete') {
-        if (!window.confirm(`删除目标「${goal.title}」？\n它的步骤和备注会一起移走，可以用“撤销”找回。`)) return;
         await runAction('goal.delete', { goalId: goal.id, expectedVersion: goal.version });
         state.ui.steps[goal.id] = false; persistUi(); renderContent();
         showToast('目标已删除，可用撤销找回');
@@ -1549,6 +1702,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     if (targetAction === 'modal-close' || targetAction === 'modal-backdrop') { state.modal = null; renderModal(); return; }
     if (targetAction === 'appearance-theme') { await applyAppearance({ theme: btn.dataset.value }); return; }
     if (targetAction === 'appearance-accent') { await applyAppearance({ accent: btn.dataset.value }); return; }
+    if (targetAction === 'quotes-refresh') { await refreshQuotes(); return; }
     if (targetAction === 'quote-pick' || targetAction === 'quote-favorite') {
       const id = String(btn.dataset.id || '');
       if (!id || !bridge.quotes) return;
@@ -1557,9 +1711,10 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
         if (!result?.ok) throw new Error(result?.error || '鼓励语保存失败，请重试。');
         applyQuoteSnapshot(result.snapshot);
         updateSummaryQuoteInPlace();
-        if (state.modal?.type === 'quotes') renderModal();
+        // Update classes, labels and row placement in place so favouriting a
+        // sentence never rebuilds (and visually flashes) the whole dialog.
+        if (state.modal?.type === 'quotes') syncQuotesModalInPlace();
         if (targetAction === 'quote-pick') showToast('已换成这一句');
-        else showToast(isFavoriteQuote(id) ? '已收藏，连接时不会自动换掉这句' : '已取消收藏');
       } catch (error) { showToast(error?.message || '鼓励语保存失败，请重试。', true); }
       return;
     }
@@ -1642,7 +1797,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     }
     if (targetAction === 'detail-delete-goal') {
       const goal = (state.plan?.goals || []).find(item => item.id === btn.dataset.goal); if (!goal) { state.modal = null; renderModal(); return; }
-      if (!window.confirm(`删除目标「${goal.title}」？\n它的步骤和备注会一起移走，可以用“撤销”找回。`)) return;
       try {
         await runAction('goal.delete', { goalId: goal.id, expectedVersion: goal.version });
         state.modal = null; renderModal(); showToast('目标已删除，可用撤销找回');
@@ -1706,11 +1860,11 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
         if (!result?.ok) throw new Error(result?.error || '鼓励语设置保存失败，请重试。');
         applyQuoteSnapshot(result.snapshot);
         updateSummaryQuoteInPlace();
-        if (state.modal?.type === 'quotes') renderModal();
-        showToast(enabled ? '已开启：连接 DSH 时会自动换一句鼓励语' : '已关闭：连接 DSH 时不会自动换句');
+        if (state.modal?.type === 'quotes') syncQuotesModalInPlace();
+        showToast(enabled ? '已开启：日行后启动时会自动换一批鼓励语' : '已关闭：连接 DSH 时不会自动换批');
       } catch (error) {
         showToast(error?.message || '鼓励语设置保存失败，请重试。', true);
-        if (state.modal?.type === 'quotes') renderModal();
+        if (state.modal?.type === 'quotes') syncQuotesModalInPlace();
       }
       return;
     }
@@ -1823,6 +1977,21 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
         const modal = state.modal; const goal = (state.plan?.goals || []).find(g => g.id === modal?.goalId); if (!goal) throw new Error('目标已不存在。');
         const expectedVersion = Number(form.dataset.version);
         await runAction('step.add', { goalId: goal.id, expectedVersion: Number.isFinite(expectedVersion) && expectedVersion > 0 ? expectedVersion : goal.version, title }); state.modal = null; renderModal(); showToast('步骤已添加');
+      }
+      else if (form.id === 'quoteCustomForm') {
+        const text = String(new FormData(form).get('text') || '').trim();
+        if (!text) throw new Error('请先写下想收藏的一句话。');
+        if (!bridge.quotes?.addCustom) throw new Error('当前版本暂不支持自定义鼓励语。');
+        const result = await bridge.quotes.addCustom(text);
+        if (!result?.ok) throw new Error(result?.error || '保存自己的鼓励语失败。');
+        applyQuoteSnapshot(result.snapshot);
+        updateSummaryQuoteInPlace();
+        if (state.modal?.type === 'quotes') {
+          syncQuotesModalInPlace();
+          const input = document.getElementById('quoteCustomInput');
+          if (input) { input.value = ''; input.focus(); }
+        }
+        showToast('已添加到「我自己」，默认已收藏');
       }
       else if (form.id === 'undoLimitForm') {
         const raw = String(new FormData(form).get('undoLimit') || '').trim();
@@ -2202,6 +2371,14 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     } catch (error) { showToast(error?.message || '无法展开悬浮球', true); }
   });
   setInterval(refreshClockTexts, 1000);
+  if (bridge.quotes?.onChanged) {
+    bridge.quotes.onChanged(snapshot => {
+      if (!snapshot || !Array.isArray(snapshot.quotes)) return;
+      applyQuoteSnapshot(snapshot);
+      updateSummaryQuoteInPlace();
+      if (state.modal?.type === 'quotes') syncQuotesModalInPlace();
+    });
+  }
   Promise.all([bridge.readPlan(), bridge.window.state(), bridge.timer.get(), bridge.quotes ? bridge.quotes.get() : Promise.resolve(null)]).then(([payload, win, timerSnapshot, quoteResult]) => {
     syncWindowPreferences(win); state.timer = timerSnapshot || null;
     if (quoteResult && Array.isArray(quoteResult.quotes)) applyQuoteSnapshot(quoteResult);

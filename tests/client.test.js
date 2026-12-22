@@ -11,7 +11,7 @@ test('browser bundle registers the page and sidebar entry', () => {
   const sandbox = { window: { __ModuleLoader__: { load(definition) { loaded = definition; } } } };
   vm.runInNewContext(readFileSync(clientPath, 'utf8'), sandbox, { filename: clientPath });
 
-  assert.equal(loaded.id, 'dsh-plan-board');
+  assert.equal(loaded.id, 'dsh-rising');
   const fakeReact = { createElement: () => null };
   const plugin = loaded.factory(() => fakeReact);
   assert.deepEqual([...plugin.inject], ['slots']);
@@ -27,10 +27,10 @@ test('browser bundle registers the page and sidebar entry', () => {
 
   assert.equal(registered.length, 2);
   assert.equal(registered[0].config.name, 'main');
-  assert.equal(registered[0].config.key, 'dsh-plan-board');
+  assert.equal(registered[0].config.key, 'dsh-rising');
   assert.equal(typeof registered[0].component, 'function');
   assert.equal(registered[1].config.name, 'sidebar.panellist');
-  assert.equal(registered[1].config.id, 'dsh-plan-board');
+  assert.equal(registered[1].config.id, 'dsh-rising');
   assert.equal(registered[1].config.label, '日行');
   assert.equal(typeof registered[1].component, 'function');
 });

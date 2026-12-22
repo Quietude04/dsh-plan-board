@@ -19,6 +19,9 @@ const stateFile = join(root, 'widget-state.json');
 const bridgeFile = join(root, 'bridge.json');
 const timerFile = join(root, 'timer.json');
 const quotesFile = join(root, 'quotes.json');
+const quoteRequestFile = join(root, 'quote-request.json');
+const quoteResponseFile = join(root, 'quote-response.json');
+const widgetBootFile = join(root, 'widget-boot.json');
 const logFile = join(root, 'widget.log');
 const port = 9333;
 
@@ -105,6 +108,7 @@ const child = spawn(exe, ['--no-sandbox', `--data-root=${root}`, `--remote-debug
 
 let socket = null;
 let nextId = 0;
+let jsDialogCount = 0;
 const pending = new Map();
 const wait = ms => delay(ms);
 
@@ -134,6 +138,7 @@ async function main() {
       if (message.error) reject(new Error(message.error.message));
       else resolve(message.result);
     } else if (message.method === 'Page.javascriptDialogOpening') {
+      jsDialogCount += 1;
       send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
     }
   });
@@ -191,7 +196,7 @@ async function main() {
   const currentPlan = () => readJson(planFile);
   const currentState = () => readJson(stateFile);
   const currentTimer = () => existsSync(timerFile) ? readJson(timerFile) : { active: null, history: [], nextId: 1 };
-  const currentQuotes = () => existsSync(quotesFile) ? readJson(quotesFile) : { autoUpdate: true, currentId: null, favoriteIds: [] };
+  const currentQuotes = () => existsSync(quotesFile) ? readJson(quotesFile) : { version: 2, autoUpdate: true, currentId: null, quotes: [] };
   const waitNode = async (predicate, label, timeout = 9000) => {
     const started = Date.now();
     while (Date.now() - started < timeout) {
@@ -235,14 +240,29 @@ async function main() {
     en: document.querySelectorAll('.quote-item .quote-text[lang="en"]').length,
     current: document.querySelector('.quotes-current-text')?.textContent || '',
     active: document.querySelector('.quote-item.is-current .quote-text')?.textContent || '',
+    recommended: document.querySelectorAll('[data-quote-group="recommended"] .quote-item').length,
+    favoriteHidden: document.querySelector('[data-quote-group="favorite"]')?.hidden === true,
+    mineHidden: document.querySelector('[data-quote-group="mine"]')?.hidden === true,
+    refreshText: document.querySelector('[data-action="quotes-refresh"]')?.textContent.trim() || '',
+    status: document.querySelector('.quotes-refresh-status')?.textContent || '',
+    auto: document.getElementById('quotesAutoUpdate')?.checked,
+    autoLabel: document.querySelector('.quotes-auto-wrap label')?.textContent || '',
+    customMax: document.getElementById('quoteCustomInput')?.maxLength,
+    customButton: document.querySelector('#quoteCustomForm button[type="submit"]')?.textContent || '',
+    countLine: document.querySelector('.quotes-count-line')?.textContent || '',
   }))()`);
-  assert(library.total === 40 && library.zh === 30 && library.en === 10, 'the picker lists all 30 Chinese and 10 English sentences');
+  assert(library.total === 40 && library.recommended === 40 && library.zh > 0 && library.en > 0, 'the picker opens with forty generated recommendations mixing Chinese and English');
   assert(library.current === summaryLook.text && library.active === summaryLook.text, 'the picker marks the sentence shown on the summary row');
+  assert(library.recommended === 40 && library.favoriteHidden && library.mineHidden, 'the fresh library has 40 recommendations and empty favourite/mine groups');
+  assert(library.refreshText === '换一批' && library.status.includes('未连接 DSH') && library.status.includes('离线生成 40 句'), 'the refresh controls explain offline generation while DSH is disconnected');
+  assert(library.auto === true && library.autoLabel.includes('自动换一批新的鼓励语'), 'the auto-refresh option is on and describes a batch refresh');
+  assert(library.customMax === 200 && library.customButton === '添加并收藏', 'the add-your-own sentence form is available');
+  assert(library.countLine.includes('共 40 句') && library.countLine.includes('推荐组 40') && library.countLine.includes('收藏 0') && library.countLine.includes('我自己 0'), 'the picker totals count custom and favourite sentences separately');
   await wait(350);
   await screenshot('ui-02-quotes.png');
   const picked = await evaluate(`(() => {
     const current = document.querySelector('.quote-item.is-current .quote-text');
-    const candidates = [...document.querySelectorAll('.quote-text[lang="en"]')];
+    const candidates = [...document.querySelectorAll('[data-quote-group="recommended"] .quote-text[lang="en"]')];
     const pick = candidates.find(node => node !== current) || candidates[0];
     const result = { id: pick.dataset.id, text: pick.textContent };
     pick.click();
@@ -251,49 +271,174 @@ async function main() {
   await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(picked.text)}`, 'picked English sentence becomes current');
   assert(currentQuotes().currentId === picked.id, 'the picked sentence is persisted');
   assert(await evaluate(`document.querySelector('.quotes-current .quote-current-fav')?.classList.contains('is-favorite') === false`), 'the current sentence starts unfavorited');
+  assert(currentQuotes().quotes.find(item => item.id === picked.id)?.favorite === false, 'the picked sentence is not a favourite yet');
+  await evaluate(`(() => {
+    const id = ${JSON.stringify(picked.id)};
+    const row = document.querySelector('.quote-item[data-quote-id="' + id + '"]');
+    window.__quoteStable = {
+      modal: document.querySelector('.quotes-modal'), sheet: document.querySelector('.modal-sheet'),
+      currentCard: document.querySelector('.quotes-current'), list: document.querySelector('[data-quote-list="recommended"]'),
+      row, heart: row.querySelector('.quote-heart'), auto: document.getElementById('quotesAutoUpdate'),
+      refresh: document.querySelector('[data-action="quotes-refresh"]'),
+      customForm: document.getElementById('quoteCustomForm'), scroll: document.querySelector('.modal-sheet').scrollTop,
+    };
+    return true;
+  })()`);
   await click('.quotes-current .quote-current-fav');
-  await waitNode(() => currentQuotes().favoriteIds.includes(picked.id), 'encouragement favorite persisted');
-  await waitFor(`!!document.querySelector('.quote-item.is-current.is-favorite')`, 'favorited sentence is marked with the heart');
+  await waitNode(() => currentQuotes().quotes.find(item => item.id === picked.id)?.favorite === true, 'encouragement favourite persisted in quote v2');
+  await waitFor(`!!document.querySelector('[data-quote-group="favorite"] .quote-item.is-current.is-favorite')`, 'favourited sentence is marked with the heart and joined the favourite group');
   assert(await evaluate(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)}`), 'favoriting does not replace the sentence');
-  await click('.modal-sheet [data-action="modal-close"]');
-  await waitFor(`!document.querySelector('.quotes-modal')`, 'encouragement picker closed');
+  const stable = await evaluate(`(() => {
+    const m = window.__quoteStable;
+    const row = document.querySelector('.quote-item[data-quote-id="' + ${JSON.stringify(picked.id)} + '"]');
+    const svg = row?.querySelector('.quote-heart');
+    return {
+      modalSame: m.modal === document.querySelector('.quotes-modal'), sheetSame: m.sheet === document.querySelector('.modal-sheet'),
+      currentCardSame: m.currentCard === document.querySelector('.quotes-current'), autoSame: m.auto === document.getElementById('quotesAutoUpdate'),
+      refreshSame: m.refresh === document.querySelector('[data-action="quotes-refresh"]'), customFormSame: m.customForm === document.getElementById('quoteCustomForm'),
+      rowSame: m.row === row, heartSame: m.heart === svg,
+      rowGroup: row?.closest('[data-quote-group]')?.dataset.quoteGroup || '',
+      fill: svg ? getComputedStyle(svg).fill : '', stroke: svg ? getComputedStyle(svg).stroke : '',
+      scrollSame: m.scroll === document.querySelector('.modal-sheet').scrollTop,
+      recommended: document.querySelectorAll('[data-quote-group="recommended"] .quote-item').length,
+      favorites: document.querySelectorAll('[data-quote-group="favorite"] .quote-item').length,
+      mineHidden: document.querySelector('[data-quote-group="mine"]')?.hidden === true,
+      countLine: document.querySelector('.quotes-count-line')?.textContent || '',
+      currentLabel: document.querySelector('.quote-current-label')?.textContent || '',
+    };
+  })()`);
+  assert(stable.modalSame && stable.sheetSame && stable.currentCardSame && stable.autoSame && stable.refreshSame && stable.customFormSame, 'favouriting keeps the dialog, current card and controls mounted in place');
+  assert(stable.rowSame && stable.heartSame && stable.rowGroup === 'favorite', 'the same sentence row simply moves to the favourite group without being rebuilt');
+  assert(stable.fill !== 'none' && stable.fill !== 'transparent' && stable.fill === stable.stroke && stable.fill === 'rgb(199, 81, 113)', 'the favourited heart is filled solid pink rather than remaining an outline');
+  assert(stable.scrollSame && stable.recommended === 39 && stable.favorites === 1 && stable.mineHidden, 'favouriting updates counts and group membership in place');
+  assert(stable.countLine.includes('共 40 句') && stable.countLine.includes('推荐组 39') && stable.countLine.includes('收藏 1') && stable.currentLabel === '已收藏', 'favourite totals update without losing the original forty slots');
 
-  // 0. The DSH host can connect or disconnect while the widget is already open.
+  const customText = '这是我自己写给未来的话。';
+  await evaluate(`(() => { const input = document.getElementById('quoteCustomInput'); input.value = ${JSON.stringify(customText)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await click('#quoteCustomForm button[type="submit"]');
+  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(customText)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(customText)}`, 'a newly written sentence becomes current immediately');
+  await waitNode(() => {
+    const s = currentQuotes();
+    const item = s.quotes.find(q => q.text === '这是我自己写给未来的话。');
+    return Boolean(item && item.source === 'custom' && item.favorite === true && s.currentId === item.id);
+  }, 'custom sentence saved in 我自己, favourited and shown as current');
+  const customState = await evaluate(`(() => {
+    const m = window.__quoteStable;
+    const customRow = document.querySelector('[data-quote-list="mine"] .quote-item');
+    if (customRow) window.__quoteStable.customRow = customRow;
+    const groups = Object.fromEntries([...document.querySelectorAll('.quotes-group')].map(group => [group.dataset.quoteGroup, { hidden: group.hidden, count: group.querySelectorAll('.quote-item').length }]));
+    return {
+      modalSame: m.modal === document.querySelector('.quotes-modal'), sheetSame: m.sheet === document.querySelector('.modal-sheet'),
+      autoSame: m.auto === document.getElementById('quotesAutoUpdate'), refreshSame: m.refresh === document.querySelector('[data-action="quotes-refresh"]'),
+      favoriteRowSame: m.row === document.querySelector('.quote-item[data-quote-id="' + ${JSON.stringify(picked.id)} + '"]'),
+      customRowSource: customRow?.dataset.quoteSource || '', customCurrent: customRow?.classList.contains('is-current') === true, customFavourite: customRow?.classList.contains('is-favorite') === true,
+      inputCleared: document.getElementById('quoteCustomInput')?.value === '', inputFocused: document.activeElement?.id === 'quoteCustomInput',
+      groups, countLine: document.querySelector('.quotes-count-line')?.textContent || '',
+    };
+  })()`);
+  assert(customState.modalSame && customState.sheetSame && customState.autoSame && customState.refreshSame && customState.favoriteRowSame, 'adding a custom sentence updates the open dialog in place');
+  assert(customState.customRowSource === 'custom' && customState.customCurrent && customState.customFavourite, 'the custom row is current and has a solid favourite heart');
+  assert(customState.inputCleared && customState.inputFocused, 'the custom input clears and regains focus for another sentence');
+  assert(customState.groups.recommended.count === 39 && customState.groups.favorite.count === 1 && !customState.groups.mine.hidden && customState.groups.mine.count === 1, 'a custom favourite appears only in 我自己 and does not consume a favourite slot');
+  assert(customState.countLine.includes('共 41 句') && customState.countLine.includes('推荐组 39') && customState.countLine.includes('收藏 1') && customState.countLine.includes('我自己 1'), 'the totals count custom favourites in 我自己 with preserved favourites in 收藏');
+  await screenshot('ui-02-quotes-groups.png');
+
+  const offlinePick = await evaluate(`(() => {
+    const current = document.querySelector('.quote-item.is-current .quote-text');
+    const pick = [...document.querySelectorAll('[data-quote-group="recommended"] .quote-text')].find(node => node !== current);
+    const result = { id: pick.dataset.id, text: pick.textContent };
+    pick.click();
+    return result;
+  })()`);
+  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(offlinePick.text)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(offlinePick.text)}`, 'a built-in sentence is selected before the offline batch');
+  const beforeOffline = currentQuotes();
+  const oldGeneratedIds = beforeOffline.quotes.filter(item => item.source === 'generated' && item.favorite !== true).map(item => item.id);
+  const preservedTexts = beforeOffline.quotes.filter(item => item.source === 'custom' || item.favorite === true).map(item => item.text);
+  assert(oldGeneratedIds.length === 39 && preservedTexts.length === 2, 'before refreshing there are 39 unfavourited generated slots and two protected ones');
+  await click('[data-action="quotes-refresh"]');
+  await waitNode(() => {
+    const s = currentQuotes();
+    const generated = s.quotes.filter(item => item.source === 'generated' && item.favorite !== true);
+    const kept = s.quotes.filter(item => item.source === 'custom' || item.favorite === true);
+    return generated.length === 40 && generated.every(item => item.id.startsWith('gen-offline-'))
+      && !generated.some(item => oldGeneratedIds.includes(item.id))
+      && generated.every(item => !preservedTexts.includes(item.text))
+      && s.currentId !== offlinePick.id && kept.length === 2;
+  }, 'offline 换一批 creates 40 fresh mixed sentences and keeps both protected sentences', 12000);
+  const afterOffline = currentQuotes();
+  const offlineCurrentText = afterOffline.quotes.find(item => item.id === afterOffline.currentId)?.text || '';
+  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(offlineCurrentText)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(offlineCurrentText)}`, 'the new offline batch picks a fresh current sentence');
+  await waitFor(`document.querySelector('.quotes-count-line')?.textContent.includes('共 42 句') && document.querySelector('.quotes-count-line')?.textContent.includes('推荐组 40') && document.querySelector('.quotes-count-line')?.textContent.includes('收藏 1') && document.querySelector('.quotes-count-line')?.textContent.includes('我自己 1')`, 'the offline batch adds forty recommendation slots beside the one favourite and one custom sentence');
+  const afterOfflineUi = await evaluate(`(() => {
+    const m = window.__quoteStable;
+    return {
+      modalSame: m.modal === document.querySelector('.quotes-modal'), sheetSame: m.sheet === document.querySelector('.modal-sheet'),
+      autoSame: m.auto === document.getElementById('quotesAutoUpdate'), refreshSame: m.refresh === document.querySelector('[data-action="quotes-refresh"]'),
+      favoriteRowSame: m.row === document.querySelector('.quote-item[data-quote-id="' + ${JSON.stringify(picked.id)} + '"]'),
+      customRowSame: m.customRow === document.querySelector('[data-quote-list="mine"] .quote-item'),
+      customFavourite: document.querySelector('[data-quote-list="mine"] .quote-item')?.classList.contains('is-favorite') === true,
+      refreshEnabled: document.querySelector('[data-action="quotes-refresh"]')?.disabled === false,
+      summary: document.querySelector('.summary-quote-track')?.textContent || '',
+    };
+  })()`);
+  assert(afterOfflineUi.modalSame && afterOfflineUi.sheetSame && afterOfflineUi.autoSame && afterOfflineUi.refreshSame, 'offline refresh keeps the dialog and its controls mounted');
+  assert(afterOfflineUi.favoriteRowSame && afterOfflineUi.customRowSame && afterOfflineUi.customFavourite && afterOfflineUi.refreshEnabled, 'offline refresh preserves protected rows and re-enables 换一批');
+  assert(afterOfflineUi.summary === offlineCurrentText && offlineCurrentText !== offlinePick.text, 'offline refresh visibly replaces the current sentence at the same time');
+  assert(afterOffline.quotes.filter(item => item.favorite === true).length === 2, 'the built-in favourite and the custom favourite both survive the offline refresh');
+  await screenshot('ui-02-quotes-offline-refresh.png');
+
+  // A DSH instance that was already running before the widget boots triggers one startup auto-refresh.
   const now = new Date().toISOString();
   writeFileSync(bridgeFile, JSON.stringify({
-    version: 1, pid: 424242, startedAt: now, heartbeatAt: now, sessionId: 'smoke-plan-chat',
+    version: 1, pid: 424242, startedAt: '2026-01-01T00:00:00.000Z', heartbeatAt: now, sessionId: 'smoke-plan-chat',
     lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话 · 前方道路拥堵，但您仍在最优路线上',
     lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '已通知主规划对话执行启动同步检查。',
   }, null, 2) + '\n', 'utf8');
   await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接') && document.getElementById('connectionBar')?.textContent.includes('前方道路拥堵，但您仍在最优路线上')`, 'live connection reflected');
-  assert(true, 'DSH connection appears without restarting the widget and uses the new encouraging status line');
-  assert(await evaluate(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)}`), 'a favorited sentence stays put when DSH reconnects');
-  unlinkSync(bridgeFile);
-  await waitFor(`document.getElementById('syncText')?.textContent.includes('独立运行') && !document.getElementById('connectionBar')`, 'live disconnect reflected');
-  assert(true, 'DSH disconnect is reflected without restarting the widget');
-  await click('.summary-quote');
-  await waitFor(`!!document.querySelector('.quotes-modal')`, 'encouragement picker reopened');
-  await click('.quotes-current .quote-current-fav');
-  await waitNode(() => !currentQuotes().favoriteIds.includes(picked.id), 'encouragement favorite removed');
+  await waitNode(() => existsSync(quoteRequestFile) && readJson(quoteRequestFile).reason === 'startup' && readJson(quoteRequestFile).requesterBootId === readJson(widgetBootFile).bootId, 'widget asks an already-running DSH for a fresh startup batch');
+  const refreshRequest = readJson(quoteRequestFile);
+  await waitFor(`document.querySelector('[data-action="quotes-refresh"]')?.disabled === true && document.querySelector('[data-action="quotes-refresh"]')?.textContent === '正在更新…' && document.querySelector('.quotes-refresh-status')?.textContent.includes('正在请 DSH')`, 'the open dialog shows that DSH generation is pending');
+  assert(Boolean(refreshRequest.id) && refreshRequest.reason === 'startup' && refreshRequest.requesterBootId === readJson(widgetBootFile).bootId && refreshRequest.requesterPid === readJson(widgetBootFile).pid, 'startup request carries a fresh id, the startup reason and the live widget boot identity');
+  const dshReply = Array.from({ length: 40 }, (_, index) => index % 2 === 0 ? `DSH 新短句，第 ${index + 1} 句。` : `A fresh DSH sentence number ${index + 1}.`);
+  const beforeDsh = currentQuotes();
+  const beforeDshCurrent = beforeDsh.currentId;
+  writeFileSync(quoteResponseFile, JSON.stringify({ version: 1, requestId: refreshRequest.id, status: 'done', at: new Date().toISOString(), quotes: dshReply }, null, 2) + '\n', 'utf8');
+  await waitNode(() => {
+    const s = currentQuotes();
+    const generated = s.quotes.filter(item => item.source === 'generated' && item.favorite !== true);
+    const kept = s.quotes.filter(item => item.source === 'custom' || item.favorite === true);
+    return generated.length === 40 && generated.every(item => item.id.startsWith('gen-dsh-'))
+      && dshReply.every(text => generated.some(item => item.text === text))
+      && preservedTexts.every(text => kept.some(item => item.text === text))
+      && s.currentId !== beforeDshCurrent;
+  }, 'DSH-generated startup batch is validated, applied and keeps both protected sentences', 12000);
+  const afterDsh = currentQuotes();
+  const dshCurrentText = afterDsh.quotes.find(item => item.id === afterDsh.currentId)?.text || '';
+  await waitFor(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(dshCurrentText)} && document.querySelector('.quotes-current-text')?.textContent === ${JSON.stringify(dshCurrentText)}`, 'the DSH-generated startup sentence becomes current');
+  await waitFor(`document.querySelector('.quotes-refresh-status')?.textContent.includes('已更新 40 句新的鼓励语') && document.querySelector('[data-action="quotes-refresh"]')?.disabled === false`, 'the dialog reports the finished DSH batch and re-enables refresh');
+  await waitNode(() => !existsSync(quoteRequestFile) && !existsSync(quoteResponseFile), 'finished quote request and response files are cleaned up');
+  const afterDshUi = await evaluate(`(() => {
+    const m = window.__quoteStable;
+    return {
+      modalSame: m.modal === document.querySelector('.quotes-modal'), sheetSame: m.sheet === document.querySelector('.modal-sheet'),
+      favoriteRowSame: m.row === document.querySelector('.quote-item[data-quote-id="' + ${JSON.stringify(picked.id)} + '"]'),
+      customRowSame: m.customRow === document.querySelector('[data-quote-list="mine"] .quote-item'),
+      status: document.querySelector('.quotes-refresh-status')?.textContent || '',
+      buttonText: document.querySelector('[data-action="quotes-refresh"]')?.textContent || '',
+    };
+  })()`);
+  assert(afterDshUi.modalSame && afterDshUi.sheetSame && afterDshUi.favoriteRowSame && afterDshUi.customRowSame, 'a DSH-generated batch updates the same open dialog without rebuilding it');
+  assert(afterDshUi.buttonText === '换一批' && afterDshUi.status.includes('已更新 40 句新的鼓励语'), 'the finished DSH batch is reported in place');
+  assert(afterDsh.quotes.filter(item => item.favorite === true).length === 2, 'the two favourites remain after the DSH-generated startup batch');
+  await screenshot('ui-02-quotes-dsh-refresh.png');
+
   await evaluate(`(() => { const input = document.getElementById('quotesAutoUpdate'); input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await waitNode(() => currentQuotes().autoUpdate === false, 'auto-update setting saved off');
-  await click('.modal-sheet [data-action="modal-close"]');
-  await waitFor(`!document.querySelector('.quotes-modal')`, 'encouragement picker closed before reconnect with auto-update off');
-  writeFileSync(bridgeFile, JSON.stringify({ version: 1, pid: 424242, startedAt: now, heartbeatAt: now, sessionId: 'smoke-plan-chat', lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话', lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '已通知主规划对话执行启动同步检查。' }, null, 2) + '\n', 'utf8');
-  await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接')`, 'live reconnection reflected');
-  assert(await evaluate(`document.querySelector('.summary-quote-track')?.textContent === ${JSON.stringify(picked.text)}`), 'turning auto-update off keeps the sentence on reconnect');
-  unlinkSync(bridgeFile);
-  await waitFor(`document.getElementById('syncText')?.textContent.includes('独立运行')`, 'live disconnect reflected after auto-update-off');
-  await click('.summary-quote');
-  await waitFor(`!!document.querySelector('.quotes-modal')`, 'encouragement picker reopened for auto-update on');
   await evaluate(`(() => { const input = document.getElementById('quotesAutoUpdate'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  await waitNode(() => currentQuotes().autoUpdate === true, 'auto-update setting saved on');
+  await waitNode(() => currentQuotes().autoUpdate === true, 'auto-update setting saved on again');
+  assert(await evaluate(`window.__quoteStable.modal === document.querySelector('.quotes-modal') && window.__quoteStable.sheet === document.querySelector('.modal-sheet')`), 'toggling auto-update also keeps the dialog mounted');
   await click('.modal-sheet [data-action="modal-close"]');
-  await waitFor(`!document.querySelector('.quotes-modal')`, 'encouragement picker closed before reconnect with auto-update on');
-  writeFileSync(bridgeFile, JSON.stringify({ version: 1, pid: 424242, startedAt: now, heartbeatAt: now, sessionId: 'smoke-plan-chat', lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话', lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '已通知主规划对话执行启动同步检查。' }, null, 2) + '\n', 'utf8');
-  await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接')`, 'live reconnection reflected with auto-update on');
-  const reconnectedQuote = await evaluate(`document.querySelector('.summary-quote-track')?.textContent || ''`);
-  assert(reconnectedQuote.length > 0 && reconnectedQuote !== picked.text && currentQuotes().currentId !== picked.id, 'a non-favorite sentence refreshes when DSH reconnects with auto-update on');
+  await waitFor(`!document.querySelector('.quotes-modal')`, 'encouragement picker closed');
   await wait(300);
   await screenshot('ui-01-connected.png');
   unlinkSync(bridgeFile);
@@ -533,11 +678,58 @@ async function main() {
   // 5. Ticking the last step asks whether the goal is complete. "Not yet"
   //    keeps it active and snoozes the question until the step set changes.
   await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
-  await waitFor(`!!document.querySelector('.completion-copy') && !!document.querySelector('[data-action="completion-not-yet"]')`, 'completion question after checking the last step');
+  await waitFor(`!!document.querySelector('.completion-sheet') && !!document.querySelector('[data-action="completion-not-yet"]')`, 'completion question after checking the last step');
   await wait(320);
   await screenshot('ui-07-completion-ask.png');
   const completionText = await evaluate(`document.querySelector('.modal-sheet')?.textContent || ''`);
   assert(completionText.includes('不改步骤就不再询问') && !completionText.includes('只要步骤没有增减'), 'the completion prompt uses the shorter explanation');
+  const completionLayout = await evaluate(`(() => {
+    const sheet = document.querySelector('.completion-sheet');
+    if (!sheet) return null;
+    const titles = [...sheet.querySelectorAll('.completion-title')];
+    const notes = [...sheet.querySelectorAll('.completion-note')];
+    const close = sheet.querySelector('.modal-close');
+    if (titles.length !== 2 || notes.length !== 2 || !close) return { titles: titles.length, notes: notes.length };
+    const tr = titles.map(node => node.getBoundingClientRect());
+    const nr = notes.map(node => node.getBoundingClientRect());
+    const cr = close.getBoundingClientRect();
+    const sr = sheet.getBoundingClientRect();
+    const actions = sheet.querySelector('.completion-actions')?.getBoundingClientRect();
+    const style = nodes => nodes.map(node => getComputedStyle(node));
+    const ts = style(titles), ns = style(notes);
+    const spread = values => Math.max(...values) - Math.min(...values);
+    const titleRange = document.createRange();
+    titleRange.selectNodeContents(titles[0]);
+    const titleText = titleRange.getBoundingClientRect();
+    return {
+      titles: titles.length,
+      notes: notes.length,
+      sheetHeight: sr.height,
+      textLeftSpread: spread([...tr, ...nr].map(rect => rect.left)),
+      pairGaps: nr.map((rect, index) => rect.top - tr[index].bottom),
+      titleHeights: tr.map(rect => rect.height),
+      noteHeights: nr.map(rect => rect.height),
+      titleSizes: ts.map(item => item.fontSize),
+      noteSizes: ns.map(item => item.fontSize),
+      titleWeights: ts.map(item => Number(item.fontWeight)),
+      noteWeights: ns.map(item => Number(item.fontWeight)),
+      titleLineHeights: ts.map(item => parseFloat(item.lineHeight)),
+      noteLineHeights: ns.map(item => parseFloat(item.lineHeight)),
+      actionsGap: actions ? actions.top - nr[1].bottom : -1,
+      closeInside: Boolean(cr.top >= sr.top && cr.right <= sr.right),
+      closeBeforeTitle: cr.left >= titleText.right,
+    };
+  })()`);
+  assert(completionLayout?.titles === 2 && completionLayout?.notes === 2, 'completion prompt has two bold lines and two small explanatory lines');
+  assert(completionLayout.sheetHeight <= 160, 'completion prompt is compact (<= 160px tall)');
+  assert(completionLayout.textLeftSpread <= 0.5, 'completion headings and explanations share the same left edge');
+  assert(completionLayout.pairGaps.every(gap => gap >= 1.5 && gap <= 2.5) && Math.abs(completionLayout.pairGaps[0] - completionLayout.pairGaps[1]) <= 0.1, 'both completion pairs use the same tight bold-to-note gap');
+  assert(new Set(completionLayout.titleSizes).size === 1 && new Set(completionLayout.noteSizes).size === 1, 'completion titles and notes each use one consistent font size');
+  assert(completionLayout.titleWeights.every(weight => weight >= 650) && completionLayout.noteWeights.every(weight => weight <= 500), 'completion titles stay bold and notes stay regular');
+  assert(completionLayout.pairGaps[0] <= 2.5 && completionLayout.titleLineHeights.every((height, index) => height <= 20) && completionLayout.noteLineHeights.every((height, index) => height <= 16), 'completion line heights are compact');
+  assert(completionLayout.actionsGap >= 7 && completionLayout.actionsGap <= 11, 'completion buttons sit close below the second explanation');
+  assert(completionLayout.closeInside && completionLayout.closeBeforeTitle, 'completion close button sits inside the sheet without overlapping the title');
+  assert(completionLayout.titleHeights.every((height, index) => height <= completionLayout.titleLineHeights[index] * 1.5) && completionLayout.noteHeights.every((height, index) => height <= completionLayout.noteLineHeights[index] * 1.5), 'each completion pair stays on one bold line and one small line in this case');
   assert(currentPlan().goals.find(item => item.id === goal.id).status === 'active', 'checking all steps does not silently complete the goal');
   await click('[data-action="completion-not-yet"]');
   await waitFor(`!document.querySelector('.modal-sheet')`, 'completion question dismissed with not yet');
@@ -552,7 +744,7 @@ async function main() {
   await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
   for (let attempt = 0; attempt < 40 && !currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done; attempt += 1) await wait(100);
   await wait(450);
-  assert(await evaluate(`!document.querySelector('.completion-copy')`), 'ticking the same steps again does not ask twice');
+  assert(await evaluate(`!document.querySelector('.completion-sheet')`), 'ticking the same steps again does not ask twice');
   assert(currentPlan().goals.find(item => item.id === goal.id).status === 'active', 'the snoozed goal remains active until the user marks it complete');
 
   // 5b. The manual completion button still works; expand history, try an achievement, restore.
@@ -610,11 +802,11 @@ async function main() {
   for (let attempt = 0; attempt < 40 && currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done; attempt += 1) await wait(100);
   await click(`button[data-action="step-toggle"][data-goal="${goal.id}"][data-step="${secondStep.id}"]`);
   for (let attempt = 0; attempt < 40 && !currentPlan().goals.find(item => item.id === goal.id).steps.find(step => step.id === secondStep.id).done; attempt += 1) await wait(100);
-  await waitFor(`!!document.querySelector('.completion-copy')`, 'completion question after restoring the goal and checking all steps again');
+  await waitFor(`!!document.querySelector('.completion-sheet')`, 'completion question after restoring the goal and checking all steps again');
   await wait(320);
   await screenshot('ui-09-completion-confirm.png');
   await click('[data-action="completion-confirm"]');
-  await waitFor(`!document.querySelector('.completion-copy')`, 'completion question closed after confirming');
+  await waitFor(`!document.querySelector('.completion-sheet')`, 'completion question closed after confirming');
   for (let attempt = 0; attempt < 40 && currentPlan().goals.find(item => item.id === goal.id).status !== 'done'; attempt += 1) await wait(100);
   assert(currentPlan().goals.find(item => item.id === goal.id).status === 'done', 'choosing completed moves the goal into completed');
 
@@ -798,16 +990,27 @@ async function main() {
   await click('.modal-sheet [data-action="modal-close"]');
   await waitFor(`!document.querySelector('.timer-form')`, 'timer dialog closed after cancel');
 
-  // 12. Deleting a goal from its detail dialog is confirmed, then can be undone.
+  // 12. Deleting a goal never opens a native confirmation dialog. Both the
+  //     detail button and the board card's delete button remove it directly,
+  //     and the normal undo control still restores it with its check-ins.
+  const dialogsBeforeGoalDelete = jsDialogCount;
   await click(`article[data-goal="${v6Goal.id}"] .goal-title-btn`);
   await waitFor(`!!document.querySelector('.detail-body [data-action="detail-delete-goal"]')`, 'detail dialog with delete button');
   await click('[data-action="detail-delete-goal"]');
-  await waitNode(() => !currentPlan().goals.some(item => item.id === v6Goal.id), 'goal deleted from detail dialog');
+  await waitNode(() => !currentPlan().goals.some(item => item.id === v6Goal.id), 'goal deleted from detail dialog without confirmation');
   await waitFor(`!document.querySelector('article[data-goal="${v6Goal.id}"]')`, 'deleted goal removed from board');
-  assert(true, 'a goal can be deleted from inside its detail dialog');
+  assert(jsDialogCount === dialogsBeforeGoalDelete, 'deleting a goal from its detail dialog does not open a native dialog');
+  await waitFor(`!document.querySelector('.modal-sheet')`, 'detail dialog closes after direct deletion');
   await click('.board-toolbar [data-action="undo"]');
   await waitNode(() => currentPlan().goals.some(item => item.id === v6Goal.id), 'deleted goal restored by undo');
   await waitFor(`!!document.querySelector('article[data-goal="${v6Goal.id}"]')`, 'restored goal rendered on board');
+  await click(`article[data-goal="${v6Goal.id}"] [data-action="goal-delete"]`);
+  await waitNode(() => !currentPlan().goals.some(item => item.id === v6Goal.id), 'goal deleted from its card without confirmation');
+  await waitFor(`!document.querySelector('article[data-goal="${v6Goal.id}"]')`, 'deleted goal card removed from board');
+  assert(jsDialogCount === dialogsBeforeGoalDelete, 'deleting a goal from its card does not open a native dialog either');
+  await click('.board-toolbar [data-action="undo"]');
+  await waitNode(() => currentPlan().goals.some(item => item.id === v6Goal.id), 'card-deleted goal restored by undo');
+  await waitFor(`!!document.querySelector('article[data-goal="${v6Goal.id}"]')`, 'restored goal rendered on board after card undo');
   assert(currentPlan().goals.find(item => item.id === v6Goal.id).checkin.enabled === true, 'undo restores the deleted goal together with its check-in history');
 
   // 12b. Timer history: delete one record, then clear the whole timer cache
@@ -864,6 +1067,12 @@ async function main() {
   await waitFor(`(() => { const undo = document.querySelector('.board-toolbar [data-action="undo"]'); return undo?.getAttribute('aria-disabled') === 'true' && undo?.classList.contains('is-disabled'); })()`, 'undo button disables after clearing its stack');
   for (let attempt = 0; attempt < 30 && statSync(logFile).size >= logsBeforeCleanup; attempt += 1) await wait(100);
   assert(statSync(logFile).size < logsBeforeCleanup, 'runtime log is truncated by the cache cleanup');
+  // A write already pushed by plan:action must also prime the 500 ms poll cache.
+  // Otherwise a second render arrives shortly after the action and can swallow
+  // the very next toolbar click or interrupt a held button.
+  await evaluate(`window.__toolbarAfterCacheClear = document.querySelector('.board-toolbar'); true`);
+  await wait(700);
+  assert(await evaluate(`window.__toolbarAfterCacheClear?.isConnected && window.__toolbarAfterCacheClear === document.querySelector('.board-toolbar')`), 'cache cleanup is not followed by a duplicate plan-poll render');
 
   // 12d. The plain 加油 control is a movable toolbar button next to 新建目标.
   //      The toolbar buttons can be long-pressed and dropped to reorder them.

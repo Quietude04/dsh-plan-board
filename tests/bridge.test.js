@@ -16,9 +16,9 @@ async function fixture(t) {
 
 test('data and app paths live outside the DSH profile', () => {
   const home = 'C:\\Users\\tester';
-  assert.equal(defaultDataRoot({ APPDATA: 'C:\\Users\\tester\\AppData\\Roaming' }, home), 'C:\\Users\\tester\\AppData\\Roaming\\DSH PlanBoard\\data');
-  assert.equal(appDirectory({ LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' }, home), 'C:\\Users\\tester\\AppData\\Local\\DSH PlanBoard\\app');
-  assert.equal(defaultDataRoot({}, home), 'C:\\Users\\tester\\AppData\\Roaming\\DSH PlanBoard\\data');
+  assert.equal(defaultDataRoot({ APPDATA: 'C:\\Users\\tester\\AppData\\Roaming' }, home), 'C:\\Users\\tester\\AppData\\Roaming\\DSH Rising\\data');
+  assert.equal(appDirectory({ LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' }, home), 'C:\\Users\\tester\\AppData\\Local\\DSH Rising\\app');
+  assert.equal(defaultDataRoot({}, home), 'C:\\Users\\tester\\AppData\\Roaming\\DSH Rising\\data');
 });
 
 test('legacy data is copied once, never overwritten, and the saved autostart preference is kept', async t => {

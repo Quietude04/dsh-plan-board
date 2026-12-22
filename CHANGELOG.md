@@ -1,6 +1,31 @@
 # Changelog
 
-All notable changes to **dsh-plan-board** are documented here. The project follows [Semantic Versioning](https://semver.org/).
+All notable changes to **dsh-rising** (日行) are documented here. The project follows [Semantic Versioning](https://semver.org/).
+
+## 0.8.0 - 2026-12-22
+
+### Changed
+
+- **Completion dialog**: uses a shorter, uniform layout with two bold one-line prompts, each followed by its small explanatory line, aligned left edges, and tighter consistent spacing. The close button sits in the corner without crowding the text.
+- **Goal deletion**: deleting a goal from either its card or its detail dialog now happens directly. The native confirmation dialog is gone; Undo restores the goal together with its check-in history.
+- **Project name**: the GitHub repository, package name, DSH plugin name, page route `/api/plugins/dsh-rising`, client slot keys, runtime package and docs are now `dsh-rising`. The visible brand remains **日行 / Rising**. Existing `%APPDATA%\DSH PlanBoard\data` is copied once to `%APPDATA%\DSH Rising\data` without overwriting newer files; the old folder stays as a backup, transient bridge/log files are skipped, and the old `DSH-PlanBoard.vbs` startup script is cleaned up after the new one is written.
+- The toolbar **加油** button stays beside **New goal** and remains draggable; the summary row keeps only the active count and the encouraging sentence.
+
+### Added
+
+- **换一批**: the encouragement panel can replace non-favourite recommended sentences with a fresh batch of 40 mixed Chinese and English sentences. While DSH is connected, the widget asks the primary planning conversation to generate them and submits them through the new `plan_quotes_refresh` tool; offline, the widget generates a batch locally. Favourites and personal sentences are kept and do not count toward the 40 new slots. Pending requests close on success, duplicate submission or stale timeout.
+- **Encouragement groups**: sentences now live in **推荐 / 收藏 / 我自己**. Any sentence can be favourited. The **我自己** input adds a personal sentence, favourited by default and still removable from favourites; personal sentences remain in the panel when unfavourited. Built-in 30 Chinese + 10 English sentences become a first-run fallback; after a refresh the recommendation group contains generated sentences in mixed languages.
+- **Connection handshake**: a widget writes a boot marker when it starts. If the widget is already running when DSH opens, DSH connects passively without sending a startup sync or changing encouragement. If DSH is already running when the widget starts, the primary conversation receives one startup check and one encouragement refresh; the same boot is never notified twice. A lightweight watcher handles both the boot marker and the encouragement request/response.
+
+### Fixed
+
+- Successful plan writes (actions, Undo, and cache clearing) now refresh the 500 ms poll cache in the same step as the immediate update. The next poll no longer sends a duplicate snapshot that rebuilds the whole board and can swallow a quick toolbar click or interrupt a drag being held.
+- Tapping a favourite heart only toggles that row's heart state in place. It no longer rebuilds the modal, replaces its DOM nodes, jumps scroll or changes the current sentence. Refreshing a batch and the reconnect-triggered update also update existing lists in place.
+- The favourite heart becomes a solid filled pink heart when selected. Old "30 Chinese + 10 English only" wording was removed.
+
+### Tests
+
+- 61 Node unit tests, syntax checks and the isolated widget UI check. New coverage includes v2 quote groups/custom sentences/refresh validation, offline generator determinism and mixed-language batches, DSH vs widget start ordering, pending quote requests, data-folder migration, the completion dialog's geometry and typography, and non-native deletion from both entry points with Undo.
 
 ## 0.7.0 - 2026-12-22
 

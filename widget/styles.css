@@ -1770,12 +1770,54 @@ button {
   border-radius: 10px;
 }
 
-.completion-copy {
-  margin: 2px 0 10px;
+/* Completion prompt: every pair is one bold line and one small note, with
+   identical spacing and a shared left edge. Kept compact on purpose. */
+.completion-sheet {
+  position: relative;
+  padding: 10px 12px;
+}
+
+.completion-sheet > .modal-close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  margin: 0;
+}
+
+.completion-head {
+  padding-right: 24px;
+}
+
+.completion-body {
+  margin-top: 6px;
+}
+
+.completion-title {
+  margin: 0;
   color: var(--ink);
   font-size: 14px;
-  font-weight: 700;
-  line-height: 1.65;
+  font-weight: 680;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-align: left;
+}
+
+.completion-note {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-align: left;
+}
+
+.completion-actions {
+  margin-top: 7px;
+}
+
+.completion-actions .btn {
+  padding: 5px 10px;
 }
 
 /* v0.6.0: focus timer, daily check-in, edge docking and the floating ball. */
@@ -2918,6 +2960,90 @@ body.is-ball-mode .ball-root {
   margin-top: 4px;
 }
 
+.quotes-refresh-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.quotes-refresh-btn {
+  flex: 0 0 auto;
+  min-width: 82px;
+  padding: 7px 13px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.quotes-refresh-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.quotes-refresh-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.quotes-refresh-status.is-error {
+  color: #b64d6a;
+}
+
+.quotes-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.quotes-custom .field-label {
+  margin: 0;
+}
+
+.quotes-custom-row {
+  display: flex;
+  align-items: stretch;
+  gap: 7px;
+}
+
+.quotes-custom-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.quotes-custom-row .btn {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.quotes-custom .field-hint {
+  margin: 0;
+}
+
+.quotes-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quotes-group[hidden] {
+  display: none;
+}
+
 .quotes-group-title {
   margin-top: 4px;
   color: var(--muted);
@@ -3008,8 +3134,8 @@ body.is-ball-mode .ball-root {
 
 .quote-item.is-favorite .quote-heart,
 .quotes-current .is-favorite .quote-heart {
-  fill: #e86f92;
-  stroke: #e86f92;
+  fill: currentColor;
+  stroke: currentColor;
 }
 
 /* The undo button can be dragged even when there is nothing to undo yet. It

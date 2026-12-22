@@ -45,7 +45,7 @@ export class WidgetManager {
   constructor(root = defaultDataRoot()) {
     this.root = root;
     // Smoke/tests can isolate the installed app directory; normal use always
-    // installs one stable executable at %LOCALAPPDATA%\DSH PlanBoard\app.
+    // installs one stable executable at %LOCALAPPDATA%\DSH Rising\app.
     this.appDir = process.env.DSH_PLAN_BOARD_APP_DIR || appDirectory();
     this.settingsFile = join(root, 'settings.json');
     this.pidFile = join(root, 'widget.pid');
@@ -119,7 +119,7 @@ export class WidgetManager {
     hash.update('view.js').update(readFileSync(VIEW_SOURCE));
     await copyFile(VIEW_SOURCE, join(appDir, 'view.js'));
     await writeFile(join(appDir, 'package.json'), JSON.stringify({
-      name: 'dsh-plan-board-widget', productName: 'DSH PlanBoard', version, private: true, type: 'module', main: 'main.cjs',
+      name: 'dsh-rising-widget', productName: 'DSH Rising', version, private: true, type: 'module', main: 'main.cjs',
     }, null, 2) + '\n', 'utf8');
     await writeFile(join(this.appDir, 'app-runtime.json'), JSON.stringify({ pluginVersion: version, appHash: hash.digest('hex').slice(0, 16), dataRoot: this.root, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
 
@@ -146,7 +146,21 @@ export class WidgetManager {
 
   startupFile() {
     const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
-    return join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'DSH-PlanBoard.vbs');
+    return join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'DSH-Rising.vbs');
+  }
+
+  legacyStartupFiles() {
+    const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+    return [join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'DSH-PlanBoard.vbs')]
+      .filter(file => file !== this.startupFile());
+  }
+
+  async removeLegacyStartupScripts() {
+    for (const file of this.legacyStartupFiles()) {
+      if (!exists(file)) continue;
+      try { await unlink(file); }
+      catch (error) { this.lastError = `清理旧开机启动项失败：${error.message}`; }
+    }
   }
 
   desktopShortcutFile() {
@@ -184,6 +198,7 @@ export class WidgetManager {
         const startup = this.startupFile();
         if (exists(startup)) await unlink(startup);
       }
+      await this.removeLegacyStartupScripts();
     } catch (error) { this.lastError = `更新开机启动失败：${error.message}`; }
   }
 
@@ -236,10 +251,14 @@ export class WidgetManager {
 
   async clearStaleHelpers() {
     if (process.platform !== 'win32') return;
-    // PlanBoard.exe is the private name this app gives its own Electron runtime.
+    // Only stop our own runtime executables, including the pre-rename install.
+    const oldExe = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'DSH PlanBoard', 'app', 'PlanBoard.exe');
+    const targets = Array.from(new Set([this.executablePath().toLowerCase(), oldExe.toLowerCase()]));
+    const listed = targets.map(item => `'${item.replace(/'/g, "''")}'`).join(',');
+    const script = `Get-CimInstance Win32_Process -Filter "Name='PlanBoard.exe'" | Where-Object { $_.ExecutablePath -and @(${listed}) -contains $_.ExecutablePath.ToLower() } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
     await new Promise(resolve => {
       const timer = setTimeout(resolve, 3000);
-      execFile('taskkill.exe', ['/F', '/IM', 'PlanBoard.exe'], windowless, () => { clearTimeout(timer); resolve(); });
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], windowless, () => { clearTimeout(timer); resolve(); });
     });
   }
 

@@ -3,11 +3,17 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeF
 import { dirname, join } from 'node:path';
 import { PlanStore, fail } from './store.js';
 import { WidgetManager } from './widget-manager.js';
-import { defaultDataRoot, legacyDataRoot, migrateLegacyData } from './paths.js';
+import { defaultDataRoot, legacyDataRoot, migrateLegacyData, migratePreviousData, previousDataRoot } from './paths.js';
+import {
+  buildQuoteRefreshPrompt,
+  completeQuoteRefresh,
+  pendingQuoteRequest,
+  preservedQuotesFromFile,
+} from './quote-refresh.js';
 
-export const name = 'dsh-plan-board';
+export const name = 'dsh-rising';
 export const inject = ['tools', 'connection', 'agents', 'systemPrompt', 'sessionController'];
-export const ROUTE = '/api/plugins/dsh-plan-board';
+export const ROUTE = '/api/plugins/dsh-rising';
 
 const json = (body, status = 200) => Response.json(body, {
   status,
@@ -66,7 +72,7 @@ function requireSession(ctx) {
   return sessionId;
 }
 
-const PROMPT = `## 用户的日行（dsh-plan-board 插件）
+const PROMPT = `## 用户的日行（dsh-rising 插件）
 当用户在对话中提到目标、近期或长期打算、正在推进或已经完成的事情时，可以主动把可执行的信息整理到用户的日行。这份规划由 DSH 对话和独立桌面挂件共用，跨会话、重启 DSH 后仍会保留；它不是当前会话的任务清单，不要与 Todo 工具或其他任务计划混用。
 - 先调用 plan_get 看已有目标、步骤、focus 和 binding。写入前先读，避免重复建同一个目标；用工具返回的最新 id 与 version。
 - 只有当用户自己表达了目标、完成、改变或要求整理时才写入。不要把闲聊、猜测、AI 自己的建议或用户还在犹豫的想法当成已确认目标。短期/长期按用户原意判断；标题短而可执行，why 只记录用户给出的理由或关键背景；targetDate 仅在用户明确提到期限时用 YYYY-MM-DD，绝不编造日期；步骤要小而具体，通常 2–5 步，不凑数。
@@ -79,12 +85,13 @@ const PROMPT = `## 用户的日行（dsh-plan-board 插件）
 - 独立桌面挂件和 DSH 的“日行”页面里也能直接新增、编辑、标记完成或恢复、撤销；这些来自用户本人的界面操作，不需要在对话里再逐条确认，也不要用旧对话里的计划覆盖它们。
 - 在挂件里手动勾完最后一步时，会弹出“已完成 / 还没”的确认：只有用户选“已完成”或明确说完成时才把它标为 done；用户选“还没”后，不要擅自替用户标记完成或反复追问，除非之后新增了步骤或用户明确说已完成。
 - 日行还提供专注计时与每日打卡（目前是桌面界面功能，没有对应的 Agent 工具）：计时支持倒计时、正计时和番茄钟，可纯计时或关联目标及未完成步骤。普通长期目标不会默认显示打卡；只有为进行中或已暂停的长期目标开始倒计时/番茄钟并勾选“本次计时结束后，同时记入这个目标的每日打卡”时，结束才会自动开启并写入结束当天的打卡（正计时、单纯计时和未勾选都不会写）。已开启或留有历史的目标可在详情里查看连续天数、最长连续、累计和最近 8 周记录，补记或取消过去日期，或关闭打卡并保留历史；未来日期不能提前打卡。详情还会显示该目标关联计时的专注统计：专注次数、累计时长、专注天数、近 7 天柱状图和最近记录。计时记录可在计时面板单条删除或全部清空。计时结束只保留记录并按勾选打卡，不会自动完成步骤或目标。用户问起时直接说明入口；不要声称你替用户打卡或启动了计时。plan_get 中目标的 checkin 字段可用于了解打卡统计；工具栏“设置”里可调整保留期限、新目标默认分类、完成确认、顶部贴边收纳、启动同步、撤销步数和缓存清理；悬浮球入口在顶栏，固定为单一极简圆环样式；“外观”只管理主题和强调色。
-- DSH 每次启动时会给主规划对话发一次启动同步请求。收到后先 plan_get，检查：进行中目标是否缺少下一步、focus 是否指向已完成或不存在的目标/步骤、settings 与 cleanup 是否表明刚做过过期清理、最近对话里是否有用户明确说过但尚未录入的完成或新计划。只在有依据时补录；不确定就先问一句，没有变化就简短说明“已检查，无需修改”，不要把整份清单贴出来。若本次清理了过期条目，在汇报中用一句话告知。
+- 日行以独立桌面挂件为主体，DSH 关闭时它也能独立运行。只有 DSH 先运行、随后日行才启动时，插件才会给主规划对话发一次【日行 · 启动同步检查】请求；收到后先 plan_get，检查：进行中目标是否缺少下一步、focus 是否指向已完成或不存在的目标/步骤、settings 与 cleanup 是否表明刚做过过期清理、最近对话里是否有用户明确说过但尚未录入的完成或新计划。只在有依据时补录；不确定就先问一句，没有变化就简短说明“已检查，无需修改”，不要把整份清单贴出来。若本次清理了过期条目，在汇报中用一句话告知。如果日行已经在运行、之后才打开 DSH，插件只检测日行，不会发送这条请求，不要自行补发启动同步。
+- 鼓励语换一批由日行挂件发起。当主规划对话收到【日行 · 换一批鼓励语】请求时，按请求里的编号与要求生成正好 40 句新的中英混合短句，并调用 plan_quotes_refresh({ requestId, quotes }) 提交；收藏和「我自己」的句子会被保留，不占这 40 句的名额，也不能被重复。两种语言都要自然出现，不设固定中英配额，但不能全中文或全英文；可以引用广为流传的公版格言，不编造出处。工具报错时按提示修正后再提交；成功后不要贴出整批句子，只简短回复已生成。没有收到这个请求时不要主动调用 plan_quotes_refresh，也不要因为用户问起鼓励语就自行更换。
 - 写入受“主规划对话”约束：plan_get 返回 binding 与 isPrimaryConversation。只有 isPrimaryConversation 为 true 才能写；为 false 或 null 时保持只读，可以读取并回答，但不要写入。仅当用户在本对话中明确要求把这里设为主规划对话（例如“以后就在这里规划”）时，才调用 plan_bind_here 改绑，然后继续维护；绝不要自行改绑。主对话中按上文直接维护即可，不必每次反复确认。
 - 更新后用一两句话告诉用户新增/完成了什么、接下来是什么；不要把整个 JSON 原样贴给用户。挂件会自动同步，无需声称你“打开了窗口”。`;
 
 export const STARTUP_PROMPT = `【日行 · 启动同步检查】
-DSH 刚刚启动，请对用户的日行做一次轻量同步检查：
+DSH 先运行、随后日行刚刚启动；请对用户的日行做一次轻量同步检查：
 1. 先调用 plan_get，核对进行中目标是否有下一步、focus 是否失效、有没有明显遗漏。
 2. 如果当前对话最近明确说了新的完成事项、新计划或改期，按你的日行说明补录；只依据用户已确认的内容，不要猜测。界面上的新增/修改/完成已经直接保存，不需要重复确认。
 3. 核对 plan_get 中的 settings 与 cleanup：如果刚自动清理了过期的已完成目标，简短说明清理了几个；收藏的成就不会被清理。如果本次启动消息末尾带有清理摘要，也把它放进汇报。
@@ -150,13 +157,38 @@ async function getSessionController(ctx, attempts = 20) {
   return null;
 }
 
+function readWidgetBoot(root) {
+  const value = readJsonFile(join(root, 'widget-boot.json'));
+  if (!value || value.version !== 1) return null;
+  if (typeof value.bootId !== 'string' || !value.bootId) return null;
+  if (!Number.isSafeInteger(value.pid) || value.pid <= 0) return null;
+  if (!Number.isFinite(value.startedAtMs)) return null;
+  return {
+    bootId: value.bootId,
+    pid: value.pid,
+    startedAtMs: value.startedAtMs,
+    startedAt: typeof value.startedAt === 'string' ? value.startedAt : new Date(value.startedAtMs).toISOString(),
+  };
+}
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
 export function makeBridge(ctx, root, store) {
   const file = join(root, 'bridge.json');
+  const markerFile = join(root, 'startup-check.json');
   const now = () => new Date().toISOString();
+  const startedAtMs = Date.now();
   const bridge = {
     version: 1,
     pid: process.pid,
-    startedAt: now(),
+    startedAt: new Date(startedAtMs).toISOString(),
     heartbeatAt: now(),
     sessionId: null,
     lastCheckAt: null,
@@ -167,6 +199,11 @@ export function makeBridge(ctx, root, store) {
     lastNotifyMessage: '',
   };
   let disposed = false;
+  let watcherTimer = null;
+  let watchBusy = false;
+  let handledBootId = null;
+  let handledQuoteRequestId = null;
+  let quotePromptBusy = false;
   const write = () => {
     if (disposed) return;
     try { atomicWriteJson(file, bridge); }
@@ -180,6 +217,8 @@ export function makeBridge(ctx, root, store) {
   const remove = () => {
     disposed = true;
     clearInterval(heartbeat);
+    if (watcherTimer) clearInterval(watcherTimer);
+    watcherTimer = null;
     try {
       const current = readJsonFile(file);
       if (!current || current.pid === process.pid) unlinkSync(file);
@@ -190,8 +229,88 @@ export function makeBridge(ctx, root, store) {
   const heartbeat = setInterval(() => patch({}), 5000);
   heartbeat.unref?.();
 
-  /** Inspect the saved board once per DSH process, then ask the primary conversation to sync. */
-  const runStartupCheck = async () => {
+  /**
+   * The widget asks for a fresh quote batch by writing quote-request.json.
+   * The bridge queues one prompt per request id; the assistant submits through
+   * plan_quotes_refresh, which writes quote-response.json for the widget.
+   */
+  const checkQuoteRequest = async () => {
+    if (disposed || quotePromptBusy) return false;
+    let request;
+    try { request = pendingQuoteRequest(root); }
+    catch (error) { pluginNote(root, `quote request read failed: ${error.message}`); return false; }
+    if (!request || request.id === handledQuoteRequestId) return false;
+    if (Number.isSafeInteger(request.requesterPid) && request.requesterPid !== process.pid && !isProcessAlive(request.requesterPid)) {
+      handledQuoteRequestId = request.id;
+      pluginNote(root, `quote refresh ignored: requester pid is not alive request=${request.id}`);
+      return false;
+    }
+    let sessionId = bridge.sessionId || null;
+    try {
+      const view = await store.viewForUi();
+      sessionId = view.binding?.sessionId || null;
+    } catch (error) {
+      pluginNote(root, `quote refresh binding read failed: ${error.message}`);
+      return false;
+    }
+    if (!sessionId) return false;
+    const controller = await getSessionController(ctx, 8);
+    if (!controller || typeof controller.prompt !== 'function') {
+      pluginNote(root, `quote refresh skipped: sessionController unavailable request=${request.id}`);
+      return false;
+    }
+    quotePromptBusy = true;
+    handledQuoteRequestId = request.id;
+    try {
+      const preserved = preservedQuotesFromFile(root);
+      const content = buildQuoteRefreshPrompt(request, preserved);
+      await controller.prompt({
+        requestId: randomUUID(),
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: content }],
+      }, AbortSignal.timeout(15000));
+      patch({ sessionId });
+      pluginNote(root, `quote refresh prompt queued request=${request.id} reason=${request.reason} session=${sessionId} preserved=${preserved.length}`);
+      return true;
+    } catch (error) {
+      handledQuoteRequestId = null;
+      pluginNote(root, `quote refresh prompt failed request=${request.id}: ${error.message}`);
+      return false;
+    } finally {
+      quotePromptBusy = false;
+    }
+  };
+
+  /**
+   * DSH was opened after the widget was already running. Only connect and
+   * describe what we see. Do not prune, prompt the conversation or refresh quotes.
+   */
+  const passiveConnect = async (boot) => {
+    let view = null;
+    try { view = await store.viewForUi(); }
+    catch (error) { pluginNote(root, `passive check could not read the board: ${error.message}`); }
+    const sessionId = view?.binding?.sessionId || bridge.sessionId || null;
+    const checkedAt = now();
+    const message = sessionId
+      ? '已连接 · 日行已在 DSH 之前启动，本次只连接，不自动同步'
+      : '独立运行 · 尚未指定主规划对话';
+    patch({
+      sessionId,
+      lastCheckAt: checkedAt,
+      lastCheckOk: true,
+      lastCheckMessage: message,
+      lastNotifyAt: checkedAt,
+      lastNotifyOk: true,
+      lastNotifyMessage: '日行后于 DSH 启动时才自动同步；本次仅检查连接。',
+    });
+    atomicWriteJson(markerFile, { pid: process.pid, at: checkedAt, bootId: boot.bootId, mode: 'passive', ok: true });
+    pluginNote(root, `widget boot ${boot.bootId} started before DSH check: passive connection only`);
+  };
+
+  /** Inspect the saved board and ask the primary conversation to sync. */
+  const runStartupCheck = async (options = {}) => {
+    const bootId = typeof options?.bootId === 'string' && options.bootId ? options.bootId : null;
     const checkedAt = now();
     let cleanup = null;
     try {
@@ -233,14 +352,13 @@ export function makeBridge(ctx, root, store) {
     }
     const widgetPrefs = readJsonFile(join(root, 'widget-state.json'));
     if (widgetPrefs && widgetPrefs.syncOnStartup === false) {
-      patch({ lastNotifyAt: checkedAt, lastNotifyOk: true, lastNotifyMessage: 'DSH 启动自动同步已在设置中关闭。' });
+      patch({ lastNotifyAt: checkedAt, lastNotifyOk: true, lastNotifyMessage: '日行启动自动同步已在设置中关闭。' });
       pluginNote(root, 'startup notify skipped: disabled in widget settings');
       return;
     }
-    const markerFile = join(root, 'startup-check.json');
     const previous = readJsonFile(markerFile);
-    if (previous && previous.pid === process.pid) {
-      patch({ lastNotifyAt: checkedAt, lastNotifyOk: true, lastNotifyMessage: '本次 DSH 启动已通知过主对话。' });
+    if (previous && previous.pid === process.pid && (bootId ? previous.bootId === bootId : !previous.bootId)) {
+      patch({ lastNotifyAt: checkedAt, lastNotifyOk: true, lastNotifyMessage: '本次日行启动已通知过主对话。' });
       return;
     }
     const controller = await getSessionController(ctx);
@@ -261,22 +379,72 @@ export function makeBridge(ctx, root, store) {
       }, AbortSignal.timeout(15000));
       const at = now();
       const message = '已通知主规划对话执行启动同步检查。';
-      atomicWriteJson(markerFile, { pid: process.pid, at, sessionId, ok: true });
+      atomicWriteJson(markerFile, { pid: process.pid, at, sessionId, ok: true, ...(bootId ? { bootId, mode: 'startup' } : {}) });
       patch({ lastNotifyAt: at, lastNotifyOk: true, lastNotifyMessage: message });
-      pluginNote(root, `startup notify ok session=${sessionId}`);
+      pluginNote(root, `startup notify ok session=${sessionId} boot=${bootId || 'direct'}`);
     } catch (error) {
       patch({ lastNotifyAt: now(), lastNotifyOk: false, lastNotifyMessage: `通知主对话失败：${error.message}` });
       pluginNote(root, `startup notify failed: ${error.message}`);
     }
   };
 
-  return { bridge, file, write, patch, remove, runStartupCheck, isDisposed: () => disposed };
+  /**
+   * Only a live widget boot that starts after this DSH instance triggers the
+   * startup sync. A boot that predates DSH is connected passively.
+   */
+  const checkWidgetBoot = async () => {
+    if (disposed) return false;
+    const boot = readWidgetBoot(root);
+    if (!boot || !isProcessAlive(boot.pid)) return false;
+    if (handledBootId === boot.bootId) return false;
+    const previous = readJsonFile(markerFile);
+    if (previous && previous.pid === process.pid && previous.bootId === boot.bootId) {
+      handledBootId = boot.bootId;
+      return false;
+    }
+    handledBootId = boot.bootId;
+    if (boot.startedAtMs < startedAtMs) {
+      await passiveConnect(boot);
+      return true;
+    }
+    pluginNote(root, `widget boot ${boot.bootId} started after DSH check: startup sync`);
+    await runStartupCheck({ bootId: boot.bootId });
+    return true;
+  };
+
+  const watchOnce = async () => {
+    if (disposed || watchBusy) return;
+    watchBusy = true;
+    try {
+      await checkWidgetBoot();
+      await checkQuoteRequest();
+    } catch (error) {
+      pluginNote(root, `widget watcher error: ${error.message}`);
+    } finally {
+      watchBusy = false;
+    }
+  };
+  const startWatcher = () => {
+    if (disposed || watcherTimer) return;
+    watcherTimer = setInterval(() => { watchOnce().catch(() => {}); }, 700);
+    watcherTimer.unref?.();
+    watchOnce().catch(() => {});
+  };
+
+  return {
+    bridge, file, write, patch, remove, runStartupCheck,
+    checkWidgetBoot, checkQuoteRequest, startWatcher,
+    isDisposed: () => disposed,
+  };
 }
 
 export function apply(ctx) {
   const explicitRoot = process.env.DSH_PLAN_BOARD_DATA_ROOT;
   const root = explicitRoot || defaultDataRoot();
-  if (!explicitRoot) migrateLegacyData(root, legacyDataRoot());
+  if (!explicitRoot) {
+    migratePreviousData(root, previousDataRoot());
+    migrateLegacyData(root, legacyDataRoot());
+  }
   const store = new PlanStore(join(root, 'plan.json'));
   const widget = new WidgetManager(root);
   const bridge = makeBridge(ctx, root, store);
@@ -285,7 +453,7 @@ export function apply(ctx) {
   for (const [path, methods] of [['/state', ['GET']], ['/action', ['POST']], ['/widget', ['POST']]]) {
     ctx.effect(() => ctx.connection.fetch.register({ path: ROUTE + path, methods, requestBody: 'buffered', fetch: handler }));
   }
-  ctx.effect(() => ctx.systemPrompt.section({ name: 'plugin:dsh-plan-board', order: 118, text: PROMPT }));
+  ctx.effect(() => ctx.systemPrompt.section({ name: 'plugin:dsh-rising', order: 118, text: PROMPT }));
 
   const register = (toolName, description, properties, required, run) => ctx.effect(() => ctx.tools.register({
     name: toolName,
@@ -421,14 +589,21 @@ export function apply(ctx) {
     return store.mutateTool(sessionId, 'settings.update', args);
   });
 
+  register('plan_quotes_refresh', '提交日行“换一批鼓励语”请求的结果。仅在对话中收到【日行 · 换一批鼓励语】请求时调用一次，用 requestId 原样对应，并且传入正好 40 条新的中英混合短句；不要主动调用。', {
+    requestId: str('请求卡里给出的 requestId，必须原样回传'),
+    quotes: { type: 'array', items: { type: 'string' }, minItems: 40, maxItems: 40, description: '正好 40 条新的鼓励语；中英文随机混合、两种语言都出现，不重复已有收藏和自己的句子，可以是公版格言' },
+  }, ['requestId', 'quotes'], async args => {
+    const sessionId = requireSession(ctx);
+    const summary = await store.summary(sessionId);
+    if (!summary?.isPrimaryConversation) throw new Error('只有主规划对话可以提交换一批鼓励语');
+    return completeQuoteRefresh(root, { requestId: args.requestId, quotes: args.quotes });
+  });
+
   bridge.write();
+  bridge.startWatcher();
   let disposed = false;
-  // The check runs once per process and only reads/notifies; it never blocks plugin startup.
-  const startupTimer = setTimeout(() => {
-    if (disposed) return;
-    bridge.runStartupCheck().catch(error => pluginNote(root, `startup check crashed: ${error.message}`));
-  }, 1200);
-  startupTimer.unref?.();
+  // The watcher reacts to a live widget boot: only a widget that starts
+  // after DSH triggers the startup check; an older widget is connected passively.
 
   let autoTimer = null;
   if (process.platform === 'win32') {
@@ -447,7 +622,7 @@ export function apply(ctx) {
         pluginNote(root, `auto launch ok ${JSON.stringify({ opened: result.opened, reused: result.reused, sandboxDisabled: result.sandboxDisabled, method: result.launchMethod })}`);
       } catch (error) {
         pluginNote(root, `auto launch failed: ${error.message}`);
-        console.warn(`[dsh-plan-board] 自动启动桌面挂件失败：${error.message}`);
+        console.warn(`[dsh-rising] 自动启动桌面挂件失败：${error.message}`);
       }
     }, 1500);
     if (typeof autoTimer.unref === 'function') autoTimer.unref();
@@ -455,7 +630,6 @@ export function apply(ctx) {
   ctx.effect(() => () => {
     disposed = true;
     if (autoTimer) clearTimeout(autoTimer);
-    clearTimeout(startupTimer);
     bridge.remove();
     widget.dispose();
   });
