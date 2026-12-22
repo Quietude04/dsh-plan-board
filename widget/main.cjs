@@ -131,7 +131,6 @@ if (!gotLock) {
     return {
       pinned: true, theme: 'system', accent: '', width: 392, height: 620, x: null, y: null,
       defaultHorizon: 'short', promptOnAllSteps: true, edgeDock: true,
-      syncOnStartup: true,
       ballMode: false, ballX: null, ballY: null,
       toolbarOrder: [...TOOLBAR_KEYS],
     };
@@ -151,7 +150,6 @@ if (!gotLock) {
       if (raw.defaultHorizon === 'short' || raw.defaultHorizon === 'long') base.defaultHorizon = raw.defaultHorizon;
       if (typeof raw.promptOnAllSteps === 'boolean') base.promptOnAllSteps = raw.promptOnAllSteps;
       if (typeof raw.edgeDock === 'boolean') base.edgeDock = raw.edgeDock;
-      if (typeof raw.syncOnStartup === 'boolean') base.syncOnStartup = raw.syncOnStartup;
       if (typeof raw.ballMode === 'boolean') base.ballMode = raw.ballMode;
       if (Number.isFinite(raw.ballX)) base.ballX = Math.round(raw.ballX);
       if (Number.isFinite(raw.ballY)) base.ballY = Math.round(raw.ballY);
@@ -290,7 +288,7 @@ if (!gotLock) {
       requestId: id,
       startedAt: request.requestedAt,
       startedAtMs: Date.now(),
-      message: '正在请 DSH 生成 40 句新的鼓励语…',
+      message: '正在让 DSH 用默认模型生成 40 句新的鼓励语…',
     };
     log(`quote refresh requested id=${id} reason=${request.reason}`);
     broadcastQuotes();
@@ -309,11 +307,11 @@ if (!gotLock) {
           quoteJob = { ...job, status: 'done', message: '已更新 40 句新的鼓励语。' };
           log(`quote refresh applied id=${job.requestId} current=${quoteData.currentId} generated=${result.generatedCount} preserved=${result.preservedCount}`);
         } catch (error) {
-          quoteJob = { ...job, status: 'error', message: '主对话送来的鼓励语没有通过校验，请再点一次换一批。' };
+          quoteJob = { ...job, status: 'error', message: 'DSH 送来的鼓励语没有通过校验，请再点一次换一批。' };
           log(`quote refresh rejected id=${job.requestId}: ${error.message}`);
         }
       } else {
-        quoteJob = { ...job, status: 'error', message: response.message || '主对话没能生成新鼓励语，请稍后再试。' };
+          quoteJob = { ...job, status: 'error', message: response.message || 'DSH 没能生成新鼓励语，请稍后再试。' };
         log(`quote refresh error id=${job.requestId}: ${response.message || 'unknown'}`);
       }
       unlinkMatching(QUOTE_REQUEST_FILE, 'id', job.requestId);
@@ -464,7 +462,6 @@ if (!gotLock) {
       promptOnAllSteps: settings.promptOnAllSteps !== false,
       version: app.getVersion(),
       edgeDock: settings.edgeDock !== false,
-      syncOnStartup: settings.syncOnStartup !== false,
       ballMode: settings.ballMode === true,
       ballExpanded,
       dockMode,
@@ -1456,7 +1453,6 @@ if (!gotLock) {
       settings.edgeDock = patch.edgeDock;
       if (!patch.edgeDock && dockMode !== 'normal') leaveDocked();
     }
-    if (patch && typeof patch.syncOnStartup === 'boolean') settings.syncOnStartup = patch.syncOnStartup;
     if (patch && Array.isArray(patch.toolbarOrder)) settings.toolbarOrder = normalizeToolbarOrder(patch.toolbarOrder);
     persistSettings();
     sendWindowState();

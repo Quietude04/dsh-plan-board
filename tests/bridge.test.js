@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
 import { PlanStore } from '../src/store.js';
-import { makeBridge, STARTUP_PROMPT } from '../src/index.js';
+import { makeBridge } from '../src/index.js';
 import { appDirectory, defaultDataRoot, migrateLegacyData } from '../src/paths.js';
 
 async function fixture(t) {
@@ -46,62 +46,60 @@ test('legacy data is copied once, never overwritten, and the saved autostart pre
   assert.deepEqual((await readdir(root)).filter(name => name.startsWith('plan.json.')), []);
 });
 
-test('startup check writes a heartbeat, checks data, and queues one sync prompt per DSH process', async t => {
+test('startup check writes a heartbeat, checks data locally, and never prompts a conversation', async t => {
   const dir = await fixture(t);
   const store = new PlanStore(join(dir, 'plan.json'));
   await store.mutateTool('primary-session', 'goal.add', { horizon: 'short', title: '整理书桌', steps: ['清空桌面'] });
-  const prompts = [];
-  const ctx = { sessionController: { prompt: async request => { prompts.push(request); } } };
+  let prompts = 0;
+  const ctx = { sessionController: { prompt: async () => { prompts += 1; throw new Error('startup must not prompt a conversation'); } } };
   const bridge = makeBridge(ctx, dir, store);
   bridge.write();
   assert.ok(existsSync(join(dir, 'bridge.json')));
   assert.equal(bridge.bridge.pid, process.pid);
 
-  await bridge.runStartupCheck();
-  assert.equal(prompts.length, 1);
-  assert.equal(prompts[0].sessionId, 'primary-session');
-  assert.equal(prompts[0].mode, 'queue');
-  assert.match(prompts[0].content[0].text, /启动同步检查/);
-  assert.equal(prompts[0].content[0].text, STARTUP_PROMPT);
+  await bridge.runStartupCheck({ bootId: 'boot-local' });
+  assert.equal(prompts, 0, 'startup check must not depend on sessionController');
   assert.equal(bridge.bridge.sessionId, 'primary-session');
   assert.equal(bridge.bridge.lastNotifyOk, true);
+  assert.equal(bridge.bridge.lastNotifyMessage, '本次启动只做本地数据检查，不会写入主对话。');
   assert.equal(bridge.bridge.lastCheckOk, true);
   assert.equal(bridge.bridge.lastCheckMessage, '已连接主对话 · 前方道路拥堵，但您仍在最优路线上');
   const disk = JSON.parse(await readFile(join(dir, 'bridge.json'), 'utf8'));
   assert.equal(disk.sessionId, 'primary-session');
   const marker = JSON.parse(await readFile(join(dir, 'startup-check.json'), 'utf8'));
-  assert.equal(marker.sessionId, 'primary-session');
+  assert.equal(marker.mode, 'local');
+  assert.equal(marker.bootId, 'boot-local');
+  assert.equal(marker.ok, true);
 
-  await bridge.runStartupCheck();
-  assert.equal(prompts.length, 1, 'a second call in the same DSH process must not send another prompt');
-  assert.match(bridge.bridge.lastNotifyMessage, /已通知过/);
+  await bridge.runStartupCheck({ bootId: 'boot-local' });
+  assert.equal(prompts, 0, 'repeated startup checks remain local');
+  assert.equal(bridge.bridge.lastNotifyOk, true);
   bridge.remove();
   assert.equal(existsSync(join(dir, 'bridge.json')), false);
 });
 
-test('startup check stays local without a bound conversation and surfaces notification errors', async t => {
+test('startup check stays local without a bound conversation and reports board gaps without a conversation service', async t => {
   const dir = await fixture(t);
   const store = new PlanStore(join(dir, 'plan.json'));
-  const prompts = [];
-  const ctx = { sessionController: { prompt: async request => { prompts.push(request); } } };
-  const bridge = makeBridge(ctx, dir, store);
+  const bridge = makeBridge({}, dir, store);
   await bridge.runStartupCheck();
-  assert.equal(prompts.length, 0);
   assert.equal(bridge.bridge.sessionId, null);
   assert.equal(bridge.bridge.lastNotifyOk, true);
+  assert.match(bridge.bridge.lastNotifyMessage, /只做本地数据检查/);
   assert.match(bridge.bridge.lastCheckMessage, /尚未指定主规划对话/);
+  assert.equal(JSON.parse(await readFile(join(dir, 'startup-check.json'), 'utf8')).mode, 'local');
   bridge.remove();
 
   const secondDir = await fixture(t);
   const secondStore = new PlanStore(join(secondDir, 'plan.json'));
   await secondStore.mutateTool('s1', 'goal.add', { horizon: 'short', title: '测试通知' });
-  const failing = makeBridge({ sessionController: { prompt: async () => { throw new Error('offline'); } } }, secondDir, secondStore);
-  await failing.runStartupCheck();
-  assert.equal(failing.bridge.lastNotifyOk, false);
-  assert.match(failing.bridge.lastNotifyMessage, /通知主对话失败：offline/);
-  assert.match(failing.bridge.lastCheckMessage, /还没有步骤/);
-  assert.equal(existsSync(join(secondDir, 'startup-check.json')), false);
-  failing.remove();
+  const localOnly = makeBridge({}, secondDir, secondStore);
+  await localOnly.runStartupCheck();
+  assert.equal(localOnly.bridge.lastNotifyOk, true);
+  assert.match(localOnly.bridge.lastNotifyMessage, /只做本地数据检查/);
+  assert.match(localOnly.bridge.lastCheckMessage, /还没有步骤/);
+  assert.equal(JSON.parse(await readFile(join(secondDir, 'startup-check.json'), 'utf8')).mode, 'local');
+  localOnly.remove();
 });
 
 test('the DSH bridge keeps moving its heartbeat timestamp so an idle widget stays connected', async t => {

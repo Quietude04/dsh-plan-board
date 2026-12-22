@@ -115,7 +115,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     accent: '',
     defaultHorizon: 'short',
     promptOnAllSteps: true,
-    syncOnStartup: true,
     version: '',
     timer: null,
     quotes: null,
@@ -307,8 +306,8 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     append(bar, el('span', 'connection-dot'));
     const text = el('span', 'connection-text');
     text.textContent = ok
-      ? (info.lastCheckMessage || '已连接主对话，已完成启动检查')
-      : (info.lastCheckOk === false ? (info.lastCheckMessage || '已连接，但启动检查发现问题') : (info.lastNotifyMessage || '已连接，但通知主对话失败'));
+      ? (info.lastCheckMessage || '已连接 DSH · 已完成本地检查')
+      : (info.lastCheckOk === false ? (info.lastCheckMessage || '已连接，但启动检查发现问题') : (info.lastNotifyMessage || '已连接，但状态检查失败'));
     text.title = [info.lastNotifyMessage, info.lastNotifyAt ? formatTime(info.lastNotifyAt) : ''].filter(Boolean).join(' · ');
     append(bar, text);
     return bar;
@@ -470,7 +469,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
       updateSummaryQuoteInPlace();
       if (state.modal?.type === 'quotes') syncQuotesModalInPlace();
       if (!result?.ok) throw new Error(result?.error || '换一批失败，请稍后再试。');
-      if (result.pending) showToast('正在请主对话生成新的 40 句鼓励语…');
+      if (result.pending) showToast('正在让 DSH 用默认模型生成新的 40 句鼓励语…');
       else showToast('已换了一批新鼓励语');
     } catch (error) {
       showToast(error?.message || '换一批失败，请稍后再试。', true);
@@ -701,7 +700,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
       nodes.statusDot.classList.add('is-error');
     } else {
       nodes.syncText.textContent = connected ? 'DSH 已连接 · 自动同步' : (state.plan ? '独立运行 · 等待 DSH 连接' : '独立运行 · 等待第一次整理');
-      nodes.footerText.textContent = connected ? '主对话已连接 · 启动时自动检查' : '独立运行中 · 关掉 DSH 也会显示';
+      nodes.footerText.textContent = connected ? 'DSH 已连接 · 启动时本地检查' : '独立运行中 · 关掉 DSH 也会显示';
       nodes.statusDot.classList.remove('is-error');
     }
     nodes.statusDot.classList.toggle('is-connected', connected);
@@ -720,13 +719,11 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     if (!payload) return;
     const next = {
       edgeDock: payload.edgeDock !== false,
-      syncOnStartup: payload.syncOnStartup !== false,
       ballMode: payload.ballMode === true,
       ballExpanded: payload.ballExpanded === true,
       dockMode: payload.dockMode || 'normal',
     };
     state.windowState = next;
-    state.syncOnStartup = next.syncOnStartup;
     document.body.classList.toggle('is-ball-mode', next.ballMode);
     document.body.classList.toggle('is-dock-hidden', !next.ballMode && next.dockMode === 'docked');
     document.body.classList.toggle('is-dock-peeking', !next.ballMode && next.dockMode === 'peeking');
@@ -1179,7 +1176,7 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     if (info.status === 'pending') return info.message || '正在请 DSH 生成 40 句新的鼓励语…';
     if (info.message) return info.message;
     return state.connected
-      ? '已连接 DSH：点「换一批」会让主对话生成 40 句全新的中英混合短句。'
+      ? '已连接 DSH：点「换一批」会让 DSH 用默认模型生成 40 句全新的中英混合短句。'
       : '未连接 DSH：保留上次的鼓励语；连接后再点「换一批」更新。';
   }
 
@@ -1413,10 +1410,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
       const edgeInput = el('input'); edgeInput.type = 'checkbox'; edgeInput.id = 'edgeDock'; edgeInput.checked = state.windowState.edgeDock !== false;
       append(edgeLabel, edgeInput, el('span', '', '把窗口拖到屏幕顶部时自动收起隐藏'));
       append(windowSection, edgeLabel, el('p', 'field-hint', '收起后整个窗口藏到屏幕外，桌面不会留下边缘提示；鼠标移到屏幕顶部原位置就会滑出，移开片刻自动隐藏。'));
-      const syncLabel = el('label', 'settings-check');
-      const syncInput = el('input'); syncInput.type = 'checkbox'; syncInput.id = 'syncOnStartup'; syncInput.checked = state.syncOnStartup !== false;
-      append(syncLabel, syncInput, el('span', '', 'DSH 启动时自动检查规划并通知主对话'));
-      append(windowSection, syncLabel, el('p', 'field-hint', '关闭后，DSH 启动时仍会在本地检查并清理过期已完成条目，但不会向主对话发送同步消息；手动打开检查不受影响。'));
       append(body, windowSection);
 
       append(sheet, body);
@@ -1639,7 +1632,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
     state.accent = payload.accent || '';
     state.defaultHorizon = payload.defaultHorizon === 'long' ? 'long' : 'short';
     state.promptOnAllSteps = payload.promptOnAllSteps !== false;
-    state.syncOnStartup = payload.syncOnStartup !== false;
     if (Array.isArray(payload.toolbarOrder)) state.toolbarOrder = normalizeToolbarOrder(payload.toolbarOrder);
     if (payload.version) state.version = String(payload.version);
   }
@@ -1940,18 +1932,6 @@ const THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' }
         await applyPreferences({ edgeDock: enabled });
         if (state.modal?.type === 'settings') renderModal();
         showToast(enabled ? '已开启顶部贴边收纳' : '已关闭顶部贴边收纳');
-      } catch (error) {
-        showToast(error?.message || '设置保存失败', true);
-        if (state.modal?.type === 'settings') renderModal();
-      }
-      return;
-    }
-    if (event.target.id === 'syncOnStartup') {
-      const enabled = event.target.checked;
-      try {
-        await applyPreferences({ syncOnStartup: enabled });
-        if (state.modal?.type === 'settings') renderModal();
-        showToast(enabled ? '已开启：DSH 启动时会通知主对话同步' : '已关闭启动通知；仍会本地检查和清理，手动检查仍可使用');
       } catch (error) {
         showToast(error?.message || '设置保存失败', true);
         if (state.modal?.type === 'settings') renderModal();

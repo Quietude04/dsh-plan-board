@@ -2,6 +2,18 @@
 
 All notable changes to **dsh-rising** (日行) are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.8.2 - 2026-12-22
+
+### Changed
+
+- **Encouragement refresh runs directly on DSH's default model in the background.** Pressing **换一批** (or the default reconnect refresh) now lets the plugin call `ctx.get('llm').stream(...)` with the provider and model from `agentDefaultModel.currentSelection()`. The request stays inside the plugin's file handshake: the main planning conversation receives no prompt, no placeholder reply, and no model turn is created for it. The retired `plan_quotes_refresh` tool is removed from tool registration and guidance. Generated text is parsed as JSON, validated for exactly 40 new mixed-language, non-duplicate sentences, and retried once on invalid output; failures are written back to the widget so the old sentences remain. Cancellation and shutdown abort the background stream.
+- **Startup check is local only.** When DSH starts after the widget, the plugin still runs one lightweight local data check and retention cleanup, but it no longer sends a startup-sync request to the primary conversation. The Settings dialog no longer offers "notify the primary conversation on startup"; the widget reports the local result in its connection status. The existing rule remains: if the widget is already running when DSH opens, the plugin connects passively and changes no goals or encouragement.
+- The encouragement panel's pending/status copy, widget connection copy, and README files describe the direct background model call and local-only startup check. Documentation screenshots were refreshed for the new settings and picker wording.
+
+### Tests
+
+- 71 Node unit tests, syntax checks, and the isolated widget UI check pass locally. Coverage includes local-only startup checks with zero conversation calls, direct default-model selection, JSON extraction from fenced or wrapped output, one retry after invalid output, timeout/cancellation, stale or failed response handling, and widget UI pending/error states without any "notify primary conversation" setting.
+
 ## 0.8.1 - 2026-12-22
 
 ### Changed

@@ -400,12 +400,12 @@ async function main() {
   writeFileSync(bridgeFile, JSON.stringify({
     version: 1, pid: 424242, startedAt: '2026-01-01T00:00:00.000Z', heartbeatAt: now, sessionId: 'smoke-plan-chat',
     lastCheckAt: now, lastCheckOk: true, lastCheckMessage: '已连接主对话 · 前方道路拥堵，但您仍在最优路线上',
-    lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '已通知主规划对话执行启动同步检查。',
+    lastNotifyAt: now, lastNotifyOk: true, lastNotifyMessage: '本次启动只做本地数据检查，不会写入主对话。',
   }, null, 2) + '\n', 'utf8');
   await waitFor(`document.getElementById('syncText')?.textContent.includes('DSH 已连接') && document.getElementById('connectionBar')?.textContent.includes('前方道路拥堵，但您仍在最优路线上')`, 'live connection reflected');
   await waitNode(() => existsSync(quoteRequestFile) && readJson(quoteRequestFile).reason === 'startup' && readJson(quoteRequestFile).requesterBootId === readJson(widgetBootFile).bootId, 'widget asks an already-running DSH for a fresh startup batch');
   const refreshRequest = readJson(quoteRequestFile);
-  await waitFor(`document.querySelector('[data-action="quotes-refresh"]')?.disabled === true && document.querySelector('[data-action="quotes-refresh"]')?.textContent === '正在更新…' && document.querySelector('.quotes-refresh-status')?.textContent.includes('正在请 DSH')`, 'the open dialog shows that DSH generation is pending');
+  await waitFor(`document.querySelector('[data-action="quotes-refresh"]')?.disabled === true && document.querySelector('[data-action="quotes-refresh"]')?.textContent === '正在更新…' && document.querySelector('.quotes-refresh-status')?.textContent.includes('正在让 DSH 用默认模型')`, 'the open dialog shows that direct DSH model generation is pending');
   assert(Boolean(refreshRequest.id) && refreshRequest.reason === 'startup' && refreshRequest.requesterBootId === readJson(widgetBootFile).bootId && refreshRequest.requesterPid === readJson(widgetBootFile).pid, 'startup request carries a fresh id, the startup reason and the live widget boot identity');
   const dshReply = Array.from({ length: 40 }, (_, index) => index % 2 === 0 ? `DSH 新短句，第 ${index + 1} 句。` : `A fresh DSH sentence number ${index + 1}.`);
   const beforeDsh = currentQuotes();
@@ -701,13 +701,7 @@ async function main() {
   await evaluate(`(() => { const input = document.getElementById('promptOnAllSteps'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   for (let attempt = 0; attempt < 40 && currentState().promptOnAllSteps !== true; attempt += 1) await wait(100);
   assert(currentState().promptOnAllSteps === true, 'the completion prompt can be turned back on');
-  assert(await evaluate(`document.getElementById('syncOnStartup')?.checked === true`), 'startup sync notification is enabled by default');
-  await evaluate(`(() => { const input = document.getElementById('syncOnStartup'); input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  for (let attempt = 0; attempt < 40 && currentState().syncOnStartup !== false; attempt += 1) await wait(100);
-  assert(currentState().syncOnStartup === false, 'startup sync notification can be turned off from settings');
-  await evaluate(`(() => { const input = document.getElementById('syncOnStartup'); input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  for (let attempt = 0; attempt < 40 && currentState().syncOnStartup !== true; attempt += 1) await wait(100);
-  assert(currentState().syncOnStartup === true, 'startup sync notification can be turned back on');
+  assert(await evaluate(`!document.getElementById('syncOnStartup') && !document.querySelector('.modal-sheet')?.textContent.includes('通知主对话') && !document.querySelector('.modal-sheet')?.textContent.includes('写入主对话')`), 'settings no longer offer a startup notification to the primary conversation');
   await click('[data-action="modal-close"]');
   await waitFor(`!document.querySelector('.modal-sheet')`, 'settings dialog closed');
   await click('.board-toolbar [data-action="new-goal"]');
